@@ -576,7 +576,44 @@ async function loadSettings() {
     addPromptTemplates();
     registerFunctionTool();
 
-    await loadSettingOptions();
+    // Defer backend option fetches off boot so offline SD/Comfy servers never stall initialization
+    $('.sd_settings .inline-drawer-toggle').one('click', () => {
+        ensureSettingOptionsLoaded();
+    });
+    eventSource.once(event_types.APP_READY, () => {
+        const run = () => {
+            ensureSettingOptionsLoaded();
+        };
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(run, { timeout: 3000 });
+        } else {
+            setTimeout(run, 1500);
+        }
+    });
+}
+
+let settingOptionsLoaded = false;
+/** @type {Promise<any>|null} */
+let settingOptionsPromise = null;
+
+/**
+ * Ensures SD setting options have been loaded at least once, deduplicating concurrent calls.
+ * @returns {Promise<void>}
+ */
+function ensureSettingOptionsLoaded() {
+    if (settingOptionsLoaded) {
+        return Promise.resolve();
+    }
+    if (!settingOptionsPromise) {
+        settingOptionsPromise = loadSettingOptions()
+            .catch((error) => {
+                console.error('Could not load SD setting options:', error);
+            })
+            .finally(() => {
+                settingOptionsPromise = null;
+            });
+    }
+    return settingOptionsPromise;
 }
 
 /**
@@ -606,13 +643,17 @@ function getClosestKnownResolution() {
 }
 
 async function loadSettingOptions() {
-    return Promise.all([
+    settingOptionsLoaded = true;
+    const tasks = [
         loadSamplers(),
         loadModels(),
         loadSchedulers(),
         loadVaes(),
-        loadComfyWorkflows(),
-    ]);
+    ];
+    if (extension_settings.sd.source === sources.comfy) {
+        tasks.push(loadComfyWorkflows());
+    }
+    return Promise.all(tasks);
 }
 
 function addPromptTemplates() {
@@ -2832,6 +2873,9 @@ async function loadComfyVaes() {
 }
 
 async function loadComfyWorkflows() {
+    if (extension_settings.sd.source !== sources.comfy) {
+        return;
+    }
     try {
         $('#sd_comfy_workflow').empty();
         const result = await fetch('/api/sd/comfy/workflows', {

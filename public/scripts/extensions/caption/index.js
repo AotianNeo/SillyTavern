@@ -570,8 +570,35 @@ export async function init() {
         imgForm.hidden = true;
         $('#form_sheld').append(imgForm);
     }
-    async function switchMultimodalBlocks() {
-        await addRemoteEndpointModels();
+    let remoteModelsLoaded = false;
+    /** @type {Promise<void>|null} */
+    let remoteModelsPromise = null;
+
+    async function ensureRemoteEndpointModelsLoaded() {
+        if (remoteModelsLoaded) {
+            return;
+        }
+        if (!remoteModelsPromise) {
+            remoteModelsPromise = addRemoteEndpointModels()
+                .then(async () => {
+                    remoteModelsLoaded = true;
+                    await switchMultimodalBlocks({ loadRemoteModels: false });
+                })
+                .catch((error) => {
+                    console.error('Could not load remote caption models:', error);
+                })
+                .finally(() => {
+                    remoteModelsPromise = null;
+                });
+        }
+        await remoteModelsPromise;
+    }
+
+    async function switchMultimodalBlocks({ loadRemoteModels = true } = {}) {
+        if (loadRemoteModels) {
+            await addRemoteEndpointModels();
+            remoteModelsLoaded = true;
+        }
         const isMultimodal = extension_settings.caption.source === 'multimodal';
         if (!extension_settings.caption.multimodal_model) {
             const dropdown = $('#caption_multimodal_model');
@@ -643,7 +670,22 @@ export async function init() {
     addSendPictureButton();
     setImageIcon();
     migrateSettings();
-    await switchMultimodalBlocks();
+    await switchMultimodalBlocks({ loadRemoteModels: false });
+
+    // Defer remote multimodal model endpoint queries off blocking init()
+    $('.caption_settings .inline-drawer-toggle').one('click', () => {
+        ensureRemoteEndpointModelsLoaded();
+    });
+    eventSource.once(event_types.APP_READY, () => {
+        const run = () => {
+            ensureRemoteEndpointModelsLoaded();
+        };
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(run, { timeout: 3000 });
+        } else {
+            setTimeout(run, 1500);
+        }
+    });
 
     $('#caption_refine_mode').prop('checked', !!(extension_settings.caption.refine_mode));
     $('#caption_allow_reverse_proxy').prop('checked', !!(extension_settings.caption.allow_reverse_proxy));

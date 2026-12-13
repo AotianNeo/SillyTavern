@@ -559,7 +559,31 @@ async function hideOverlay() {
 
     return new Promise((resolve) => {
         const loaderElement = $('#loader');
-        const spinner = $('#load-spinner');
+
+        let cleanedUp = false;
+        function cleanup() {
+            if (cleanedUp) {
+                return;
+            }
+            cleanedUp = true;
+            loaderElement.remove();
+            // Yoink preloader entirely; it only exists to cover up unstyled content while loading JS
+            // If it's present, we remove it once and then it's gone.
+            yoinkPreloader();
+
+            const popup = loaderPopup;
+            loaderPopup = null;
+            if (!popup) {
+                resolve();
+                return;
+            }
+
+            popup.complete(POPUP_RESULT.AFFIRMATIVE)
+                .catch((err) => console.error('Error completing loaderPopup:', err))
+                .finally(() => {
+                    resolve();
+                });
+        }
 
         if (!loaderElement.length) {
             console.warn('Loader element not found, skipping animation');
@@ -567,38 +591,27 @@ async function hideOverlay() {
             return;
         }
 
-        // Check if transitions are enabled on spinner (which has the transition property)
-        const transitionDuration = spinner.length && spinner[0] ? getComputedStyle(spinner[0]).transitionDuration : '0s';
-        const hasTransitions = parseFloat(transitionDuration) > 0;
+        const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const isFastOrMobile = document.body.classList.contains('no-blur')
+            || document.body.classList.contains('reduced-motion')
+            || window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 
-        if (hasTransitions) {
-            Promise.race([
-                new Promise((r) => setTimeout(r, 500)), // Fallback timeout
-                new Promise((r) => loaderElement.one('transitionend webkitTransitionEnd oTransitionEnd MSTransitionEnd', r)),
-            ]).finally(cleanup);
-        } else {
+        if (prefersReducedMotion || isFastOrMobile) {
             cleanup();
+            return;
         }
 
-        function cleanup() {
-            loaderElement.remove();
-            // Yoink preloader entirely; it only exists to cover up unstyled content while loading JS
-            // If it's present, we remove it once and then it's gone.
-            yoinkPreloader();
-
-            loaderPopup.complete(POPUP_RESULT.AFFIRMATIVE)
-                .catch((err) => console.error('Error completing loaderPopup:', err))
-                .finally(() => {
-                    loaderPopup = null;
-                    resolve();
-                });
-        }
-
-        // Apply the blur styles to the entire loader element
+        // Lightweight opacity-only fade without expensive full-viewport blur rasterization
+        const FADE_DURATION_MS = 100;
         loaderElement.css({
-            'filter': 'blur(15px)',
+            'transition': `opacity ${FADE_DURATION_MS}ms ease-out`,
             'opacity': '0',
         });
+
+        Promise.race([
+            new Promise((r) => setTimeout(r, FADE_DURATION_MS + 30)),
+            new Promise((r) => loaderElement.one('transitionend', r)),
+        ]).finally(cleanup);
     });
 }
 

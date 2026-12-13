@@ -30,35 +30,67 @@ export function addLocaleData(localeId, data) {
         return;
     }
 
+    let addedAny = false;
     for (const [key, value] of Object.entries(data)) {
         // Overrides for default locale data are not allowed
         if (!Object.hasOwn(localeData, key)) {
             localeData[key] = value;
+            addedAny = true;
         }
     }
+
+    if (addedAny) {
+        attachObserverIfNeeded();
+    }
 }
+
+let isObserverAttached = false;
 
 /**
  * An observer that will check if any new i18n elements are added to the document
  * @type {MutationObserver}
  */
 const observer = new MutationObserver(mutations => {
-    mutations.forEach(mutation => {
-        mutation.addedNodes.forEach(node => {
-            if (node.nodeType === Node.ELEMENT_NODE && node instanceof Element) {
-                if (node.hasAttribute('data-i18n')) {
-                    translateElement(node);
-                }
-                node.querySelectorAll('[data-i18n]').forEach(element => {
-                    translateElement(element);
-                });
+    for (const mutation of mutations) {
+        if (mutation.type === 'attributes') {
+            if (mutation.attributeName === 'data-i18n' && mutation.target instanceof Element) {
+                translateElement(mutation.target);
             }
-        });
-        if (mutation.attributeName === 'data-i18n' && mutation.target instanceof Element) {
-            translateElement(mutation.target);
+            continue;
         }
-    });
+        for (const node of mutation.addedNodes) {
+            if (node.nodeType !== Node.ELEMENT_NODE || !(node instanceof Element)) {
+                continue;
+            }
+            if (node.hasAttribute('data-i18n')) {
+                translateElement(node);
+            }
+            if (node.tagName === 'OPTION' || node.childElementCount === 0) {
+                continue;
+            }
+            const descendants = node.querySelectorAll('[data-i18n]');
+            for (let i = 0; i < descendants.length; i++) {
+                translateElement(descendants[i]);
+            }
+        }
+    }
 });
+
+/**
+ * Attaches the document-wide i18n MutationObserver only when non-empty locale data is active.
+ */
+function attachObserverIfNeeded() {
+    if (isObserverAttached || !localeData || Object.keys(localeData).length === 0) {
+        return;
+    }
+    observer.observe(document, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-i18n'],
+    });
+    isObserverAttached = true;
+}
 
 /**
  * Translates a template string with named arguments
@@ -116,6 +148,10 @@ export function translate(text, key = null) {
  * @returns {Promise<Record<string, string>>} Locale data
  */
 async function getLocaleData(language) {
+    if (!language || language === 'en' || language.startsWith('en-')) {
+        return {};
+    }
+
     let supportedLang = findLang(language);
     if (!supportedLang) {
         return {};
@@ -262,12 +298,16 @@ export function applyLocale(root = document) {
 
 function addLanguagesToDropdown() {
     const uiLanguageSelects = $('#ui_language_select, #onboarding_ui_language_select');
-    for (const langObj of langs) { // Set the value to the language code
-        const option = document.createElement('option');
-        option.value = langObj.lang; // Set the value to the language code
-        option.innerText = langObj.display; // Set the display text to the language name
-        uiLanguageSelects.append(option);
-    }
+    uiLanguageSelects.each(function () {
+        const fragment = document.createDocumentFragment();
+        for (const langObj of langs) { // Set the value to the language code
+            const option = document.createElement('option');
+            option.value = langObj.lang; // Set the value to the language code
+            option.innerText = langObj.display; // Set the display text to the language name
+            fragment.appendChild(option);
+        }
+        this.appendChild(fragment);
+    });
 
     const selectedLanguage = localStorage.getItem(storageKey);
     if (selectedLanguage) {
@@ -295,12 +335,7 @@ export async function initLocales() {
         location.reload();
     });
 
-    observer.observe(document, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['data-i18n'],
-    });
+    attachObserverIfNeeded();
 
     if (localStorage.getItem('trackDynamicTranslate') === 'true' && isSupportedNonEnglish()) {
         trackMissingDynamicTranslate = new Set();

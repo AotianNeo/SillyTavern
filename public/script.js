@@ -189,7 +189,7 @@ import {
 } from './scripts/utils.js';
 import { debounce_timeout, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, OVERSWIPE_BEHAVIOR, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from './scripts/constants.js';
 
-import { cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, loadExtensionSettings, runGenerationInterceptors } from './scripts/extensions.js';
+import { cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, loadExtensionSettings, prefetchDiscoverExtensions, runGenerationInterceptors } from './scripts/extensions.js';
 import { COMMENT_NAME_DEFAULT, CONNECT_API_MAP, executeSlashCommandsOnChatInput, initDefaultSlashCommands, initSlashCommandAutoComplete, isExecutingCommandsFromChatInput, pauseScriptExecution, stopScriptExecution, UNIQUE_APIS } from './scripts/slash-commands.js';
 import { initMacroAutoComplete } from './scripts/autocomplete/MacroAutoComplete.js';
 import {
@@ -214,6 +214,7 @@ import {
     applyTagsOnGroupSelect,
     tag_import_setting,
     applyCharacterTagsToMessageDivs,
+    TAG_FOLDER_TYPES,
 } from './scripts/tags.js';
 import { checkOpenRouterAuth, initSecrets, readSecretState } from './scripts/secrets.js';
 import { markdownExclusionExt } from './scripts/showdown-exclusion.js';
@@ -245,7 +246,7 @@ import {
     updatePersonaConnectionsAvatarList,
     isPersonaPanelOpen,
 } from './scripts/personas.js';
-import { getBackgrounds, initBackgrounds, loadBackgroundSettings, background_settings } from './scripts/backgrounds.js';
+import { initBackgrounds, loadBackgroundSettings, background_settings, scheduleBackgroundsIdleLoad } from './scripts/backgrounds.js';
 import { loader } from './scripts/action-loader.js';
 import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
 import { initTextGenModels } from './scripts/textgen-models.js';
@@ -336,13 +337,14 @@ export {
 };
 
 /**
- * Wait for page to load before continuing the app initialization.
+ * Wait for DOM to be parsed before continuing the app initialization.
+ * Never block on `window.load` (which waits for all images, fonts, and subframes).
  */
 await new Promise((resolve) => {
-    if (document.readyState === 'complete') {
+    if (document.readyState !== 'loading') {
         resolve();
     } else {
-        window.addEventListener('load', resolve);
+        document.addEventListener('DOMContentLoaded', resolve, { once: true });
     }
 });
 
@@ -793,7 +795,7 @@ export async function pingServer() {
 }
 
 //MARK: firstLoadInit
-async function firstLoadInit() {
+async function fetchCsrfToken() {
     try {
         const tokenResponse = await fetch('/csrf-token');
         const tokenData = await tokenResponse.json();
@@ -802,6 +804,26 @@ async function firstLoadInit() {
         toastr.error(t`Couldn't get CSRF token. Please refresh the page.`, t`Error`, { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true });
         throw new Error('Initialization failed');
     }
+}
+
+async function firstLoadInit() {
+    // Wave 0: Start independent GET requests concurrently while running synchronous setup
+    const csrfPromise = fetchCsrfToken();
+    const versionPromise = getClientVersion();
+    const localesPromise = initLocales();
+    const extensionsInitPromise = initExtensions();
+    prefetchDiscoverExtensions();
+
+    registerPromptManagerMigration();
+    initDomHandlers();
+    initStandaloneMode();
+    initLibraryShims();
+    addShowdownPatch(showdown);
+    addDOMPurifyHooks();
+    reloadMarkdownProcessor();
+    applyBrowserFixes();
+
+    await csrfPromise;
 
     const initLoaderOverlay = loader.createOverlay();
     initLoaderOverlay.classList.add('splash-screen');
@@ -826,18 +848,32 @@ async function firstLoadInit() {
         overlayContent: initLoaderOverlay,
     });
 
-    registerPromptManagerMigration();
-    initDomHandlers();
-    initStandaloneMode();
-    initLibraryShims();
-    addShowdownPatch(showdown);
-    addDOMPurifyHooks();
-    reloadMarkdownProcessor();
-    applyBrowserFixes();
-    await getClientVersion();
+    // Wave 1: Fire independent POST requests concurrently as soon as CSRF token is available
+    const prefetchedSettingsPromise = fetch('/api/settings/get', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({}),
+        cache: 'no-cache',
+    });
+    const secretsPromise = readSecretState();
+    const prefetchedCharactersPromise = fetch('/api/characters/all', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({}),
+    });
+    const prefetchedAvatarsPromise = fetch('/api/avatars/get', {
+        method: 'POST',
+        headers: getRequestHeaders({ omitContentType: true }),
+    });
+
+    // Prevent unhandled rejection warnings if an earlier initialization step aborts
+    prefetchedSettingsPromise.catch(() => {});
+    prefetchedCharactersPromise.catch(() => {});
+    prefetchedAvatarsPromise.catch(() => {});
+
     await initSecrets();
-    await readSecretState();
-    await initLocales();
+    await Promise.all([versionPromise, localesPromise, extensionsInitPromise, secretsPromise]);
+
     initChatUtilities();
     initDefaultSlashCommands();
     initTextGenModels();
@@ -846,20 +882,20 @@ async function firstLoadInit() {
     initKoboldSettings();
     initNovelAISettings();
     initSystemPrompts();
-    await initExtensions();
     initExtensionSlashCommands();
     ToolManager.initToolSlashCommands();
     await initPresetManager();
     await initSystemMessages();
-    await getSettings(initLoaderHandle);
+    await getSettings(initLoaderHandle, prefetchedSettingsPromise);
     await checkOpenRouterAuth();
     initKeyboard();
     initDynamicStyles();
     initTags();
     initBookmarks();
-    await getUserAvatars(true, user_avatar);
-    await getCharacters();
-    await getBackgrounds();
+    await Promise.all([
+        getUserAvatars(true, user_avatar, prefetchedAvatarsPromise),
+        getCharacters(prefetchedCharactersPromise),
+    ]);
     await initTokenizers();
     initBackgrounds();
     initAuthorsNote();
@@ -890,9 +926,13 @@ async function firstLoadInit() {
     await initLoaderHandle.hide();
     await fixViewport();
     await eventSource.emit(event_types.APP_READY);
+    scheduleBackgroundsIdleLoad();
 }
 
 async function fixViewport() {
+    if (!document.body.classList.contains('safari')) {
+        return;
+    }
     document.body.style.position = 'absolute';
     await delay(1);
     document.body.style.position = '';
@@ -1011,9 +1051,58 @@ export async function selectCharacterById(id, { switchMenu = true } = {}) {
     }
 }
 
+/** @type {JQuery<HTMLElement>|null} */
+let cachedBackTemplate = null;
+/** @type {JQuery<HTMLElement>|null} */
+let cachedCharacterTemplate = null;
+/** @type {Map<string, JQuery<HTMLElement>>} */
+const cachedAvatarTemplates = new Map();
+/** @type {string|null} */
+let lastHotswapSignature = null;
+/** @type {string|null} */
+let lastPersonaConnectionsSignature = null;
+
 function getBackBlock() {
-    const template = $('#bogus_folder_back_template .bogus_folder_select').clone();
-    return template;
+    if (!cachedBackTemplate?.length) {
+        cachedBackTemplate = $('#bogus_folder_back_template .bogus_folder_select');
+    }
+    return cachedBackTemplate.clone();
+}
+
+/**
+ * Computes a lightweight fingerprint of inputs affecting the favorites hotswap bar.
+ * @returns {string}
+ */
+function getHotswapSignature() {
+    const parts = [
+        String(characters.length),
+        String(groups.length),
+        String(power_user.sort_field ?? ''),
+        String(power_user.sort_order ?? ''),
+    ];
+    for (let i = 0; i < characters.length; i++) {
+        const ch = characters[i];
+        if (ch.fav || ch.fav == 'true') {
+            parts.push(`c:${i}:${ch.avatar}:${ch.name}`);
+        }
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const gr = groups[i];
+        if (gr.fav || gr.fav == 'true') {
+            parts.push(`g:${gr.id}:${gr.name}`);
+        }
+    }
+    return parts.join('|');
+}
+
+/**
+ * Computes a lightweight fingerprint of inputs affecting persona connection avatars.
+ * @returns {string}
+ */
+function getPersonaConnectionsSignature() {
+    const connections = power_user.persona_descriptions[user_avatar]?.connections ?? [];
+    const connIds = connections.map(c => `${c.type}:${c.id}`).join(',');
+    return `${user_avatar ?? ''}|${characters.length}|${groups.length}|${connIds}`;
 }
 
 async function getEmptyBlock() {
@@ -1045,7 +1134,10 @@ function getCharacterBlock(item, id) {
         this_avatar = getThumbnailUrl('avatar', item.avatar);
     }
     // Populate the template
-    const template = $('#character_template .character_select').clone();
+    if (!cachedCharacterTemplate?.length) {
+        cachedCharacterTemplate = $('#character_template .character_select');
+    }
+    const template = cachedCharacterTemplate.clone();
     template.attr({ 'data-chid': id, 'id': `CharID${id}` });
     template.find('img').attr('src', this_avatar).attr('alt', item.name);
     template.find('.avatar').attr('title', `[Character] ${item.name}\nFile: ${item.avatar}`);
@@ -1135,35 +1227,60 @@ export async function printCharacters(fullRefresh = false) {
         formatSizeChanger: renderPaginationDropdown(pageSize, sizeChangerOptions),
         showNavigator: true,
         callback: async function (/** @type {Entity[]} */ data) {
-            $(listId).empty();
+            const fragment = document.createDocumentFragment();
             if (power_user.bogus_folders && isBogusFolderOpen()) {
-                $(listId).append(getBackBlock());
+                const backBlock = getBackBlock();
+                if (backBlock.length) {
+                    fragment.appendChild(backBlock[0]);
+                }
             }
             if (!data.length) {
                 const emptyBlock = await getEmptyBlock();
-                $(listId).append(emptyBlock);
+                for (const node of emptyBlock.get()) {
+                    fragment.appendChild(node);
+                }
             }
             let displayCount = 0;
             for (const i of data) {
                 switch (i.type) {
-                    case 'character':
-                        $(listId).append(getCharacterBlock(i.item, i.id));
+                    case 'character': {
+                        const block = getCharacterBlock(i.item, i.id);
+                        if (block.length) {
+                            fragment.appendChild(block[0]);
+                        }
                         displayCount++;
                         break;
-                    case 'group':
-                        $(listId).append(getGroupBlock(i.item));
+                    }
+                    case 'group': {
+                        const block = getGroupBlock(i.item);
+                        if (block.length) {
+                            fragment.appendChild(block[0]);
+                        }
                         displayCount++;
                         break;
-                    case 'tag':
-                        $(listId).append(getTagBlock(i.item, i.entities, i.hidden, i.isUseless));
+                    }
+                    case 'tag': {
+                        const block = getTagBlock(i.item, i.entities, i.hidden, i.isUseless);
+                        if (block.length) {
+                            fragment.appendChild(block[0]);
+                        }
                         break;
+                    }
                 }
             }
 
             const hidden = (characters.length + groups.length) - displayCount;
             if (hidden > 0 && entitiesFilter.hasAnyFilter()) {
                 const hiddenBlock = await getHiddenBlock(hidden);
-                $(listId).append(hiddenBlock);
+                for (const node of hiddenBlock.get()) {
+                    fragment.appendChild(node);
+                }
+            }
+
+            const listContainer = $(listId);
+            listContainer.empty();
+            if (listContainer.length) {
+                listContainer[0].appendChild(fragment);
             }
             localizePagination($('#rm_print_characters_pagination'));
 
@@ -1181,8 +1298,17 @@ export async function printCharacters(fullRefresh = false) {
         },
     });
 
-    favsToHotswap();
-    updatePersonaConnectionsAvatarList();
+    const hotswapSignature = getHotswapSignature();
+    if (fullRefresh || hotswapSignature !== lastHotswapSignature) {
+        lastHotswapSignature = hotswapSignature;
+        favsToHotswap();
+    }
+
+    const personaConnectionsSignature = getPersonaConnectionsSignature();
+    if (fullRefresh || personaConnectionsSignature !== lastPersonaConnectionsSignature) {
+        lastPersonaConnectionsSignature = personaConnectionsSignature;
+        updatePersonaConnectionsAvatarList();
+    }
 }
 
 /** Checks the state of the current search, and adds/removes the search sorting option accordingly */
@@ -1277,22 +1403,78 @@ export function getEntitiesList({ doFilter = false, doSort = true } = {}) {
     }
 
     // Run over all entities between first and second filter to save some states
-    for (const entity of entities) {
-        // For folders, we remember the sub entities so they can be displayed later, even if they might be filtered
-        // Those sub entities should be filtered and have the search filters applied too
-        if (entity.type === 'tag') {
-            let subEntities = filterByTagState(entities, { subForEntity: entity, filterHidden: false });
-            const subCount = subEntities.length;
-            subEntities = filterByTagState(entities, { subForEntity: entity });
-            if (doFilter) {
-                // sub entities filter "hacked" because folder filter should not be applied there, so even in "only folders" mode characters show up
-                subEntities = entitiesFilter.applyFilters(subEntities, { clearScoreCache: false, tempOverrides: { [FILTER_TYPES.FOLDER]: FILTER_STATES.UNDEFINED }, clearFuzzySearchCaches: false });
+    const hasTagFolders = entities.some(entity => entity.type === 'tag');
+    if (hasTagFolders) {
+        // Precompute closed folder IDs and tagId -> Entity[] index once to avoid O(F*N*C) repeated scans
+        const tagFilterData = entitiesFilter.getFilterData(FILTER_TYPES.TAG);
+        const selectedTags = new Set(tagFilterData?.selected ?? []);
+        const excludedTags = new Set(tagFilterData?.excluded ?? []);
+        /** @type {Set<string>} */
+        const activeClosedFolderIds = new Set();
+        for (let i = 0; i < entities.length; i++) {
+            const entity = entities[i];
+            if (entity.type === 'tag'
+                && !selectedTags.has(entity.id)
+                && !excludedTags.has(entity.id)
+                && TAG_FOLDER_TYPES[entity.item.folder_type] === TAG_FOLDER_TYPES.CLOSED) {
+                activeClosedFolderIds.add(entity.id);
             }
-            if (doSort) {
-                sortEntitiesList(subEntities, false);
+        }
+
+        /** @type {Map<string, Entity[]>} */
+        const tagEntitiesMap = new Map();
+        /** @type {Set<Entity>} */
+        const entitiesInClosedFolders = new Set();
+        for (let i = 0; i < entities.length; i++) {
+            const sub = entities[i];
+            if (sub.type === 'tag') {
+                continue;
             }
-            entity.entities = subEntities;
-            entity.hidden = subCount - subEntities.length;
+            const lookupKey = sub.type === 'character' ? sub.item.avatar : String(sub.id);
+            const entityTags = tag_map[lookupKey];
+            if (!Array.isArray(entityTags) || entityTags.length === 0) {
+                continue;
+            }
+            let inClosedFolder = false;
+            for (let j = 0; j < entityTags.length; j++) {
+                const tagId = entityTags[j];
+                let bucket = tagEntitiesMap.get(tagId);
+                if (!bucket) {
+                    bucket = [];
+                    tagEntitiesMap.set(tagId, bucket);
+                }
+                if (bucket.length === 0 || bucket[bucket.length - 1] !== sub) {
+                    bucket.push(sub);
+                }
+                if (activeClosedFolderIds.has(tagId)) {
+                    inClosedFolder = true;
+                }
+            }
+            if (inClosedFolder) {
+                entitiesInClosedFolders.add(sub);
+            }
+        }
+
+        for (const entity of entities) {
+            // For folders, we remember the sub entities so they can be displayed later, even if they might be filtered
+            // Those sub entities should be filtered and have the search filters applied too
+            if (entity.type === 'tag') {
+                const allSubEntities = tagEntitiesMap.get(entity.id) ?? [];
+                const subCount = allSubEntities.length;
+                const isClosedFolder = TAG_FOLDER_TYPES[entity.item.folder_type] === TAG_FOLDER_TYPES.CLOSED;
+                let subEntities = (!isClosedFolder && activeClosedFolderIds.size > 0)
+                    ? allSubEntities.filter(sub => !entitiesInClosedFolders.has(sub))
+                    : allSubEntities.slice();
+                if (doFilter) {
+                    // sub entities filter "hacked" because folder filter should not be applied there, so even in "only folders" mode characters show up
+                    subEntities = entitiesFilter.applyFilters(subEntities, { clearScoreCache: false, tempOverrides: { [FILTER_TYPES.FOLDER]: FILTER_STATES.UNDEFINED }, clearFuzzySearchCaches: false });
+                }
+                if (doSort) {
+                    sortEntitiesList(subEntities, false);
+                }
+                entity.entities = subEntities;
+                entity.hidden = subCount - subEntities.length;
+            }
         }
     }
 
@@ -1394,12 +1576,14 @@ export function getCharacterSource(chId = this_chid) {
     return '';
 }
 
-export async function getCharacters() {
-    const response = await fetch('/api/characters/all', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({}),
-    });
+export async function getCharacters(prefetchedResponsePromise = null) {
+    const response = typeof prefetchedResponsePromise?.then === 'function'
+        ? await prefetchedResponsePromise
+        : await fetch('/api/characters/all', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({}),
+        });
     if (response.ok) {
         const previousAvatar = this_chid !== undefined ? characters[this_chid]?.avatar : null;
         characters.splice(0, characters.length);
@@ -8158,11 +8342,20 @@ export function buildAvatarList(block, entities, { templateId = 'inline_avatar_t
         block.empty();
     }
 
+    let baseTemplate = cachedAvatarTemplates.get(templateId);
+    if (!baseTemplate?.length) {
+        baseTemplate = $(`#${templateId} .avatar`);
+        if (baseTemplate.length) {
+            cachedAvatarTemplates.set(templateId, baseTemplate);
+        }
+    }
+
+    const fragment = document.createDocumentFragment();
     for (const entity of entities) {
         const id = entity.id;
 
         // Populate the template
-        const avatarTemplate = $(`#${templateId} .avatar`).clone();
+        const avatarTemplate = baseTemplate.clone();
 
         let this_avatar = default_avatar;
         if (entity.item.avatar !== undefined && entity.item.avatar != 'none') {
@@ -8199,8 +8392,11 @@ export function buildAvatarList(block, entities, { templateId = 'inline_avatar_t
             avatarTemplate.toggleClass('group_select', entity.type === 'group');
         }
 
-        block.append(avatarTemplate);
+        if (avatarTemplate.length) {
+            fragment.appendChild(avatarTemplate[0]);
+        }
     }
+    block.append(fragment);
 }
 
 /**
@@ -8525,15 +8721,30 @@ function reloadLoop() {
     }
 }
 
+/** @type {any[]|null} */
+let cachedQuickReplyPresets = null;
+
+/**
+ * Returns and consumes the quickReplyPresets array cached from the initial getSettings() payload.
+ * @returns {any[]|null} Cached presets array, or null if unavailable/already consumed
+ */
+export function getCachedQuickReplyPresets() {
+    const presets = cachedQuickReplyPresets;
+    cachedQuickReplyPresets = null;
+    return presets;
+}
+
 //MARK: getSettings()
 ///////////////////////////////////////////
-export async function getSettings(initLoaderHandle = null) {
-    const response = await fetch('/api/settings/get', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({}),
-        cache: 'no-cache',
-    });
+export async function getSettings(initLoaderHandle = null, prefetchedResponsePromise = null) {
+    const response = typeof prefetchedResponsePromise?.then === 'function'
+        ? await prefetchedResponsePromise
+        : await fetch('/api/settings/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({}),
+            cache: 'no-cache',
+        });
 
     if (!response.ok) {
         reloadLoop();
@@ -8542,6 +8753,7 @@ export async function getSettings(initLoaderHandle = null) {
     }
 
     const data = await response.json();
+    cachedQuickReplyPresets = Array.isArray(data?.quickReplyPresets) ? data.quickReplyPresets : null;
     if (data.result != 'file not find' && data.settings) {
         settings = JSON.parse(data.settings);
         if (settings.username !== undefined && settings.username !== '') {

@@ -11,7 +11,8 @@ import {
     active_character,
     setActiveGroup,
     setActiveCharacter,
-    getEntitiesList,
+    characterToEntity,
+    groupToEntity,
     buildAvatarList,
     selectCharacterById,
     eventSource,
@@ -25,9 +26,10 @@ import {
 import {
     power_user,
     send_on_enter_options,
+    sortEntitiesList,
 } from './power-user.js';
 
-import { selected_group, is_group_generating, openGroupById } from './group-chats.js';
+import { groups, selected_group, is_group_generating, openGroupById } from './group-chats.js';
 import { getTagKeyForEntity, applyTagsOnCharacterSelect } from './tags.js';
 import {
     SECRET_KEYS,
@@ -61,33 +63,51 @@ var connection_made = false;
 var retry_delay = 500;
 let counterNonce = Date.now();
 
-const observerConfig = { childList: true, subtree: true };
 const countTokensDebounced = debounce(RA_CountCharTokens, debounce_timeout.relaxed);
 const countTokensShortDebounced = debounce(RA_CountCharTokens, debounce_timeout.short);
 const checkStatusDebounced = debounce(RA_checkOnlineStatus, debounce_timeout.short);
 
-const observer = new MutationObserver(function (mutations) {
-    mutations.forEach(function (mutation) {
-        if (!(mutation.target instanceof HTMLElement)) {
-            return;
-        }
-        if (mutation.target.classList.contains('online_status_text')) {
-            checkStatusDebounced();
-        } else if (mutation.target.parentNode === SelectedCharacterTab) {
-            countTokensShortDebounced();
-        } else if (mutation.target.classList.contains('mes_text')) {
-            for (const element of mutation.target.getElementsByTagName('math')) {
-                element.childNodes.forEach(function (child) {
-                    if (child.nodeType === Node.TEXT_NODE) {
-                        child.textContent = '';
-                    }
-                });
+const onlineStatusObserver = new MutationObserver(function () {
+    checkStatusDebounced();
+});
+for (const statusEl of document.querySelectorAll('.online_status_text')) {
+    onlineStatusObserver.observe(statusEl, { childList: true });
+}
+
+if (SelectedCharacterTab) {
+    const selectedCharObserver = new MutationObserver(function (mutations) {
+        for (const mutation of mutations) {
+            if (mutation.target instanceof HTMLElement && mutation.target.parentNode === SelectedCharacterTab) {
+                countTokensShortDebounced();
+                break;
             }
         }
     });
-});
+    selectedCharObserver.observe(SelectedCharacterTab, { childList: true, subtree: true });
+}
 
-observer.observe(document.documentElement, observerConfig);
+const chatObserverRoot = document.getElementById('chat');
+if (chatObserverRoot) {
+    const chatMathObserver = new MutationObserver(function (mutations) {
+        for (const mutation of mutations) {
+            if (!mutation.addedNodes.length || !(mutation.target instanceof HTMLElement)) {
+                continue;
+            }
+            if (!mutation.target.classList.contains('mes_text')) {
+                continue;
+            }
+            const mathElements = mutation.target.getElementsByTagName('math');
+            for (let i = 0; i < mathElements.length; i++) {
+                for (const child of mathElements[i].childNodes) {
+                    if (child.nodeType === Node.TEXT_NODE && child.textContent) {
+                        child.textContent = '';
+                    }
+                }
+            }
+        }
+    });
+    chatMathObserver.observe(chatObserverRoot, { childList: true, subtree: true });
+}
 
 
 /**
@@ -303,21 +323,35 @@ async function RA_autoloadchat() {
 }
 
 export async function favsToHotswap() {
-    const entities = getEntitiesList({ doFilter: false });
     const container = $('#right-nav-panel .hotswap');
 
     // Hard limit is required because even if all hotswaps don't fit the screen, their images would still be loaded
     // 25 is roughly calculated as the maximum number of favs that can fit an ultrawide monitor with the default theme
     const FAVS_LIMIT = 25;
-    const favs = entities.filter(x => x.item.fav || x.item.fav == 'true').slice(0, FAVS_LIMIT);
+    const favs = [];
+    for (let i = 0; i < characters.length; i++) {
+        const character = characters[i];
+        if (character.fav || character.fav == 'true') {
+            favs.push(characterToEntity(character, i));
+        }
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const group = groups[i];
+        if (group.fav || group.fav == 'true') {
+            favs.push(groupToEntity(group));
+        }
+    }
 
     //helpful instruction message if no characters are favorited
-    if (favs.length == 0) {
+    if (favs.length === 0) {
         container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(container.attr('no_favs'))}</span></small>`);
         return;
     }
 
-    buildAvatarList(container, favs, { interactable: true, highlightFavs: false });
+    sortEntitiesList(favs, false);
+    const limitedFavs = favs.length > FAVS_LIMIT ? favs.slice(0, FAVS_LIMIT) : favs;
+
+    buildAvatarList(container, limitedFavs, { interactable: true, highlightFavs: false });
 }
 
 //changes input bar and send button display depending on connection status

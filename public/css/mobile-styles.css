@@ -75,12 +75,11 @@
         right: 5px;
         width: 30px;
         height: 30px;
-        background-color: rgba(0, 0, 0, 0.4);
+        background-color: rgba(0, 0, 0, 0.65);
         color: white;
         border-radius: 6px;
         z-index: 3;
         cursor: pointer;
-        backdrop-filter: blur(2px);
     }
 
     .bg_folder_tile .jg-button {
@@ -125,12 +124,11 @@
         right: 5px;
         width: 30px;
         height: 30px;
-        background-color: rgba(0, 0, 0, 0.4);
+        background-color: rgba(0, 0, 0, 0.65);
         color: white;
         border-radius: 6px;
         z-index: 3;
         cursor: pointer;
-        backdrop-filter: blur(2px);
     }
 
     .bg_example .jg-button {
@@ -340,7 +338,8 @@
     #character_popup,
     #send_form {
         border: 1px solid var(--SmartThemeBorderColor);
-        backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+        backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
+        -webkit-backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
         max-width: 100dvw;
     }
 
@@ -388,7 +387,8 @@
         border-radius: 0 0 20px 20px;
         top: var(--topBarBlockSize) !important;
         left: 0 !important;
-        backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+        backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
+        -webkit-backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
 
         @starting-style {
             height: 0;
@@ -625,7 +625,8 @@
         max-width: unset;
         min-height: unset;
         max-height: unset;
-        backdrop-filter: blur(calc(var(--SmartThemeBlurStrength) * 2));
+        backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
+        -webkit-backdrop-filter: blur(min(var(--SmartThemeBlurStrength), 8px));
         left: 0;
         right: 0;
         top: 0;

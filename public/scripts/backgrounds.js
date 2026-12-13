@@ -99,6 +99,22 @@ const BG_TABS = Object.freeze({
 let lazyLoadObserver = null;
 
 /**
+ * Tracks whether system backgrounds have been loaded at least once.
+ */
+let backgroundsLoaded = false;
+
+/**
+ * Deduplicates concurrent initial background loads.
+ * @type {Promise<void>|null}
+ */
+let backgroundsLoadPromise = null;
+
+/**
+ * Prevents duplicate idle background load scheduling.
+ */
+let backgroundsIdleScheduled = false;
+
+/**
  * Cache for the current list of system background filenames.
  * Used to re-sort backgrounds without refetching from the server.
  * @type {Array<{filename: string, isAnimated: boolean}>}
@@ -622,6 +638,7 @@ async function onDeleteBackgroundClick(e) {
 const autoBgPrompt = 'Ignore previous instructions and choose a location ONLY from the provided list that is the most suitable for the current scene. Do not output any other text:\n{0}';
 
 async function autoBackgroundCommand() {
+    await ensureBackgroundsLoaded();
     /** @type {HTMLElement[]} */
     const bgTitles = Array.from(document.querySelectorAll('#bg_menu_content .BGSampleTitle'));
     const options = bgTitles.map(x => ({ element: x, text: x.innerText.trim() })).filter(x => x.text.length > 0);
@@ -670,12 +687,14 @@ function renderSystemBackgrounds(backgrounds) {
 
     const sortedList = sortBackgrounds(sourceList.map(bg => bg.filename), false);
     const metadataByFilename = new Map(sourceList.map(bg => [bg.filename, bg]));
+    const fragment = document.createDocumentFragment();
     sortedList.forEach(filename => {
         const bg = metadataByFilename.get(filename);
         const imageData = { filename, isCustom: false, isAnimated: bg?.isAnimated ?? false };
         const thumbnail = createThumbnailElement(imageData);
-        container.append(thumbnail);
+        fragment.appendChild(thumbnail);
     });
+    container.append(fragment);
 
     syncGroupSelectionUi();
     activateLazyLoader();
@@ -694,15 +713,56 @@ function renderChatBackgrounds(backgrounds) {
     if (sourceList.length === 0) return;
 
     const sortedList = sortBackgrounds(sourceList, true);
+    const fragment = document.createDocumentFragment();
     sortedList.forEach(bg => {
         // For custom backgrounds, infer isAnimated from extension since we don't have server metadata
         const isAnimated = isAnimatedBackgroundExtension(bg);
         const imageData = { filename: bg, isCustom: true, isAnimated };
         const thumbnail = createThumbnailElement(imageData);
-        container.append(thumbnail);
+        fragment.appendChild(thumbnail);
     });
+    container.append(fragment);
 
     activateLazyLoader();
+}
+
+/**
+ * Ensures system backgrounds have been loaded at least once, deduplicating concurrent requests.
+ * @returns {Promise<void>}
+ */
+export function ensureBackgroundsLoaded() {
+    if (backgroundsLoaded) {
+        return Promise.resolve();
+    }
+    if (!backgroundsLoadPromise) {
+        backgroundsLoadPromise = getBackgrounds()
+            .catch((error) => {
+                console.error('Error loading backgrounds:', error);
+            })
+            .finally(() => {
+                backgroundsLoadPromise = null;
+            });
+    }
+    return backgroundsLoadPromise;
+}
+
+/**
+ * Schedules background gallery loading during idle time after app boot.
+ */
+export function scheduleBackgroundsIdleLoad() {
+    if (backgroundsLoaded || backgroundsLoadPromise || backgroundsIdleScheduled) {
+        return;
+    }
+    backgroundsIdleScheduled = true;
+    const run = () => {
+        backgroundsIdleScheduled = false;
+        ensureBackgroundsLoaded();
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(run, { timeout: 3000 });
+    } else {
+        setTimeout(run, 1500);
+    }
 }
 
 export async function getBackgrounds() {
@@ -722,14 +782,17 @@ export async function getBackgrounds() {
             }
         }
 
-        // Load folders first so getFilteredImages() works correctly in folder view
-        await loadFolders();
-
-        await preloadImageMetadata();
+        // Load folders and image metadata concurrently before rendering
+        await Promise.all([
+            loadFolders(),
+            preloadImageMetadata(),
+        ]);
 
         // Render only filtered images if inside a folder, otherwise all
         renderSystemBackgrounds(getFilteredImages());
+        highlightLockedBackground();
         highlightSelectedBackground();
+        backgroundsLoaded = true;
     }
 }
 
@@ -815,10 +878,13 @@ function renderFolderGrid() {
         return;
     }
 
+    const fragment = document.createDocumentFragment();
     for (const folder of folderList) {
         const tile = createFolderTileElement(folder);
-        container.append(tile);
+        fragment.appendChild(tile);
     }
+    container.append(fragment);
+    activateLazyLoader();
 }
 
 /**
@@ -831,12 +897,10 @@ function createFolderTileElement(folder) {
     tile.attr('data-folder-id', folder.id);
     tile.find('.bg_folder_tile_name').text(folder.name);
 
-    // Set cover image (async, update when resolved)
-    getFolderCoverUrl(folder).then(coverUrl => {
-        if (coverUrl) {
-            tile.find('.bg_folder_tile_cover').css('background-image', `url("${coverUrl}")`);
-        }
-    });
+    // Defer folder cover image decoding through lazyLoadObserver until visible
+    const cover = tile.find('.bg_folder_tile_cover');
+    cover.addClass('lazy-load-background');
+    cover.attr('data-folder-id', folder.id);
 
     return tile.get(0);
 }
@@ -1343,6 +1407,7 @@ async function onSetFolderCover(bgFile) {
                 const coverUrl = await getFolderCoverUrl(folder);
                 if (coverUrl) {
                     $(`.bg_folder_tile[data-folder-id="${folder.id}"] .bg_folder_tile_cover`)
+                        .removeClass('lazy-load-background')
                         .css('background-image', `url('${coverUrl}')`);
                 }
             }
@@ -1373,15 +1438,31 @@ function activateLazyLoader() {
         entries.forEach(entry => {
             if (entry.target instanceof HTMLElement && entry.isIntersecting) {
                 const clipper = entry.target;
-                const parentThumbnail = clipper.closest('.bg_example');
+                if (clipper.classList.contains('bg_folder_tile_cover')) {
+                    const folderId = clipper.getAttribute('data-folder-id');
+                    const folder = folderList.find(f => f.id === folderId);
+                    if (folder) {
+                        getFolderCoverUrl(folder)
+                            .then(coverUrl => {
+                                if (coverUrl) {
+                                    clipper.style.backgroundImage = `url("${coverUrl}")`;
+                                }
+                            })
+                            .catch(() => {
+                                clipper.style.backgroundImage = PLACEHOLDER_IMAGE;
+                            });
+                    }
+                } else {
+                    const parentThumbnail = clipper.closest('.bg_example');
 
-                if (parentThumbnail) {
-                    const bg = parentThumbnail.getAttribute('bgfile');
-                    const isCustom = parentThumbnail.getAttribute('custom') === 'true';
-                    const isAnimated = parentThumbnail.getAttribute('animated') === 'true';
-                    resolveImageUrl(bg, isCustom, isAnimated)
-                        .then(url => { clipper.style.backgroundImage = url; })
-                        .catch(() => { clipper.style.backgroundImage = PLACEHOLDER_IMAGE; });
+                    if (parentThumbnail) {
+                        const bg = parentThumbnail.getAttribute('bgfile');
+                        const isCustom = parentThumbnail.getAttribute('custom') === 'true';
+                        const isAnimated = parentThumbnail.getAttribute('animated') === 'true';
+                        resolveImageUrl(bg, isCustom, isAnimated)
+                            .then(url => { clipper.style.backgroundImage = url; })
+                            .catch(() => { clipper.style.backgroundImage = PLACEHOLDER_IMAGE; });
+                    }
                 }
 
                 clipper.classList.remove('lazy-load-background');
@@ -1693,6 +1774,26 @@ export function getActiveBackgroundTab() {
 export function initBackgrounds() {
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
     eventSource.on(event_types.FORCE_SET_BACKGROUND, forceSetBackground);
+
+    // Ensure backgrounds load on demand when opening the Backgrounds drawer
+    $('#backgrounds-drawer-toggle').on('click', () => {
+        ensureBackgroundsLoaded();
+    });
+    $(document).on('click', '[data-target="backgrounds-button"]', () => {
+        ensureBackgroundsLoaded();
+    });
+
+    // Ensure /bg (and /background alias) loads backgrounds before searching .bg_example tiles
+    const bgCommand = SlashCommandParser.commands.bg;
+    if (bgCommand && typeof bgCommand.callback === 'function') {
+        const originalBgCallback = bgCommand.callback;
+        bgCommand.callback = async (namedArgs, unnamedArgs) => {
+            if (unnamedArgs) {
+                await ensureBackgroundsLoaded();
+            }
+            return originalBgCallback(namedArgs, unnamedArgs);
+        };
+    }
 
     // Folder event handlers
     $(document)

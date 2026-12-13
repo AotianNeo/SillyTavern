@@ -5,7 +5,7 @@ import { getMessageTimeStamp } from './RossAscends-mods.js';
 import { getSlashCommandsHelp } from './slash-commands.js';
 import { SlashCommandBrowser } from './slash-commands/SlashCommandBrowser.js';
 import { MacroBrowser, getMacrosHelp } from './macros/engine/MacroBrowser.js';
-import { renderTemplateAsync } from './templates.js';
+import { renderTemplate, renderTemplateAsync } from './templates.js';
 
 /** @type {Record<string, ChatMessage>} */
 export const system_messages = {};
@@ -31,7 +31,78 @@ export const system_message_types = {
     ASSISTANT_MESSAGE: 'assistant_message',
 };
 
+/**
+ * On-demand system message templates deferred off the boot critical path.
+ * @type {Record<string, () => { templateId: string, data?: Record<string, any> }>}
+ */
+const LAZY_TEMPLATE_SPECS = {
+    [system_message_types.HELP]: () => ({ templateId: 'help' }),
+    [system_message_types.HOTKEYS]: () => ({ templateId: 'hotkeys' }),
+    [system_message_types.FORMATTING]: () => ({ templateId: 'formatting' }),
+    [system_message_types.WELCOME]: () => ({ templateId: 'welcome', data: { displayVersion } }),
+    [system_message_types.ASSISTANT_NOTE]: () => ({ templateId: 'assistantNote' }),
+};
+
+/** @type {Set<string>} */
+const loadedLazyTemplates = new Set();
+/** @type {Map<string, Promise<void>>} */
+const pendingLazyTemplateLoads = new Map();
+
+/**
+ * Lazily renders and caches a deferred system message template asynchronously.
+ * @param {string} type System message type
+ * @returns {Promise<void>}
+ */
+async function ensureLazyTemplateLoadedAsync(type) {
+    if (loadedLazyTemplates.has(type) || !Object.hasOwn(LAZY_TEMPLATE_SPECS, type)) {
+        return;
+    }
+
+    let loadPromise = pendingLazyTemplateLoads.get(type);
+    if (!loadPromise) {
+        const spec = LAZY_TEMPLATE_SPECS[type]();
+        loadPromise = renderTemplateAsync(spec.templateId, spec.data ?? {})
+            .then((rendered) => {
+                if (system_messages[type] && typeof rendered === 'string') {
+                    system_messages[type].mes = rendered;
+                    loadedLazyTemplates.add(type);
+                }
+            })
+            .finally(() => {
+                pendingLazyTemplateLoads.delete(type);
+            });
+        pendingLazyTemplateLoads.set(type, loadPromise);
+    }
+
+    await loadPromise;
+}
+
+/**
+ * Synchronously hydrates a deferred system message template on first synchronous access.
+ * @param {string} type System message type
+ */
+function ensureLazyTemplateLoadedSync(type) {
+    if (loadedLazyTemplates.has(type) || !Object.hasOwn(LAZY_TEMPLATE_SPECS, type)) {
+        return;
+    }
+
+    const spec = LAZY_TEMPLATE_SPECS[type]();
+    const rendered = renderTemplate(spec.templateId, spec.data ?? {});
+    if (system_messages[type] && typeof rendered === 'string') {
+        system_messages[type].mes = rendered;
+        loadedLazyTemplates.add(type);
+    }
+}
+
 export async function initSystemMessages() {
+    loadedLazyTemplates.clear();
+    pendingLazyTemplateLoads.clear();
+
+    // Fetch only boot-critical templates in parallel; defer help/hotkeys/formatting/welcome/assistantNote until first use
+    const [welcomePromptMes] = await Promise.all([
+        renderTemplateAsync('welcomePrompt'),
+    ]);
+
     /** @type {ChatMessage} */
     const defaultMessage = {
         name: systemUserName,
@@ -44,7 +115,7 @@ export async function initSystemMessages() {
     const result = {
         /** @type {ChatMessage} */
         help: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('help'),
+            mes: '',
         }),
         /** @type {ChatMessage} */
         slash_commands: lodash.merge(structuredClone(defaultMessage), {
@@ -52,11 +123,11 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         hotkeys: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('hotkeys'),
+            mes: '',
         }),
         /** @type {ChatMessage} */
         formatting: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('formatting'),
+            mes: '',
         }),
         /** @type {ChatMessage} */
         macros: lodash.merge(structuredClone(defaultMessage), {
@@ -64,7 +135,7 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         welcome: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('welcome', { displayVersion }),
+            mes: '',
             extra: {
                 uses_system_ui: true,
             },
@@ -79,7 +150,7 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         welcome_prompt: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('welcomePrompt'),
+            mes: welcomePromptMes,
             extra: {
                 uses_system_ui: true,
                 isSmallSys: true,
@@ -87,7 +158,7 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         assistant_note: lodash.merge(structuredClone(defaultMessage), {
-            mes: await renderTemplateAsync('assistantNote'),
+            mes: '',
             extra: {
                 uses_system_ui: true,
                 isSmallSys: true,
@@ -126,6 +197,10 @@ export function getSystemMessageByType(type, text, extra = {}) {
         return;
     }
 
+    if (!text && Object.hasOwn(LAZY_TEMPLATE_SPECS, type) && !loadedLazyTemplates.has(type)) {
+        ensureLazyTemplateLoadedSync(type);
+    }
+
     const newMessage = { ...systemMessage, send_date: getMessageTimeStamp() };
 
     if (text) {
@@ -142,6 +217,8 @@ export function getSystemMessageByType(type, text, extra = {}) {
 
     if (!newMessage.extra || typeof newMessage.extra !== 'object') {
         newMessage.extra = {};
+    } else {
+        newMessage.extra = { ...newMessage.extra };
     }
 
     newMessage.extra = Object.assign(newMessage.extra, extra);
@@ -150,13 +227,11 @@ export function getSystemMessageByType(type, text, extra = {}) {
 }
 
 /**
- * Sends a system message to the chat.
+ * Appends a prepared system message to chat and renders interactive browsers when applicable.
  * @param {string} type Type of system message
- * @param {string} [text] Text to be sent
- * @param {ChatMessageExtra} [extra] Additional data to be added to the message
+ * @param {ChatMessage} newMessage Prepared system message
  */
-export function sendSystemMessage(type, text, extra = {}) {
-    const newMessage = getSystemMessageByType(type, text, extra);
+function dispatchSystemMessage(type, newMessage) {
     chat.push(newMessage);
     addOneMessage(newMessage);
     setSendButtonState(false);
@@ -179,4 +254,30 @@ export function sendSystemMessage(type, text, extra = {}) {
             browser.searchInput?.focus();
         }
     }
+}
+
+/**
+ * Sends a system message to the chat.
+ * @param {string} type Type of system message
+ * @param {string} [text] Text to be sent
+ * @param {ChatMessageExtra} [extra] Additional data to be added to the message
+ */
+export function sendSystemMessage(type, text, extra = {}) {
+    // Load on-demand help/formatting/hotkeys/welcome templates asynchronously to avoid sync XHR;
+    // keep ASSISTANT_NOTE synchronous for callers like newAssistantChat() that expect chat to be populated immediately.
+    if (!text
+        && type !== system_message_types.ASSISTANT_NOTE
+        && Object.hasOwn(LAZY_TEMPLATE_SPECS, type)
+        && !loadedLazyTemplates.has(type)) {
+        ensureLazyTemplateLoadedAsync(type).then(() => {
+            const newMessage = getSystemMessageByType(type, text, extra);
+            if (newMessage) {
+                dispatchSystemMessage(type, newMessage);
+            }
+        });
+        return;
+    }
+
+    const newMessage = getSystemMessageByType(type, text, extra);
+    dispatchSystemMessage(type, newMessage);
 }

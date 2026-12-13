@@ -249,7 +249,6 @@ function getUserAvatarBlock(avatarId) {
         template.find('.ch_description').text(currentText + '\n\xa0\n\xa0');
     }
 
-    $('#user_avatar_block').append(template);
     return template;
 }
 
@@ -270,13 +269,16 @@ async function addMissingPersonas(avatarsList) {
  * Gets a list of user avatars.
  * @param {boolean} doRender Whether to render the list
  * @param {string} openPageAt Item to be opened at
+ * @param {Promise<Response>|null} [prefetchedResponsePromise=null] Optional prefetched /api/avatars/get Response promise
  * @returns {Promise<string[]>} List of avatar file names
  */
-export async function getUserAvatars(doRender = true, openPageAt = '') {
-    const response = await fetch('/api/avatars/get', {
-        method: 'POST',
-        headers: getRequestHeaders({ omitContentType: true }),
-    });
+export async function getUserAvatars(doRender = true, openPageAt = '', prefetchedResponsePromise = null) {
+    const response = typeof prefetchedResponsePromise?.then === 'function'
+        ? await prefetchedResponsePromise
+        : await fetch('/api/avatars/get', {
+            method: 'POST',
+            headers: getRequestHeaders({ omitContentType: true }),
+        });
     if (response.ok) {
         const allEntities = await response.json();
 
@@ -301,12 +303,20 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
         const perPage = Number(accountStorage.getItem(storageKey)) || 5;
         const sizeChangerOptions = [5, 10, 25, 50, 100, 250, 500, 1000];
 
+        let initialPage = savePersonasPage || 1;
+        if (openPageAt) {
+            const avatarIndex = entities.indexOf(openPageAt);
+            if (avatarIndex !== -1) {
+                initialPage = Math.floor(avatarIndex / perPage) + 1;
+            }
+        }
+
         $('#persona_pagination_container').pagination({
             dataSource: entities,
             pageSize: perPage,
             sizeChangerOptions,
             pageRange: 1,
-            pageNumber: savePersonasPage || 1,
+            pageNumber: initialPage,
             position: 'top',
             showPageNumbers: false,
             showSizeChanger: true,
@@ -316,10 +326,16 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
             formatNavigator: PAGINATION_TEMPLATE,
             showNavigator: true,
             callback: function (data) {
-                $(listId).empty();
+                const listEl = $(listId);
+                listEl.empty();
+                const fragment = document.createDocumentFragment();
                 for (const item of data) {
-                    $(listId).append(getUserAvatarBlock(item));
+                    const block = getUserAvatarBlock(item);
+                    if (block.length) {
+                        fragment.appendChild(block[0]);
+                    }
                 }
+                listEl.append(fragment);
                 updatePersonaUIStates();
                 localizePagination($('#persona_pagination_container'));
             },
@@ -343,8 +359,6 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
                 $('#persona_pagination_container').pagination('go', page);
             }
         };
-
-        openPageAt && navigateToAvatar(openPageAt);
 
         return allEntities;
     }

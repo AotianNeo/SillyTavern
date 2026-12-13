@@ -292,13 +292,28 @@ function getNameSelector(name, { prefix = 'third-party' } = {}) {
     return CSS.escape(nameWithoutPrefix);
 }
 
+/** @type {Promise<Response>|null} */
+let prefetchedDiscoverPromise = null;
+
+/**
+ * Prefetches /api/extensions/discover so loadExtensionSettings() can consume it without an extra RTT.
+ */
+export function prefetchDiscoverExtensions() {
+    if (!prefetchedDiscoverPromise) {
+        prefetchedDiscoverPromise = fetch('/api/extensions/discover');
+        prefetchedDiscoverPromise.catch(() => {});
+    }
+}
+
 /**
  * Discovers extensions from the API.
- * @returns {Promise<{name: string, type: string}[]>}
+ * @returns {Promise<{name: string, type: string, manifest?: object}[]>}
  */
 async function discoverExtensions() {
     try {
-        const response = await fetch('/api/extensions/discover');
+        const responsePromise = prefetchedDiscoverPromise;
+        prefetchedDiscoverPromise = null;
+        const response = responsePromise ? await responsePromise : await fetch('/api/extensions/discover');
 
         if (response.ok) {
             const extensions = await response.json();
@@ -533,15 +548,21 @@ export function getExtensionManifest(name) {
 }
 
 /**
- * Loads manifest.json files for extensions.
+ * Loads manifest.json files for extensions, reusing inline manifests returned by /api/extensions/discover when present.
  * @param {string[]} names Array of extension names
+ * @param {Record<string, object>} [inlineManifests={}] Optional map of manifests already returned by discovery
  * @returns {Promise<Record<string, object>>} Object with extension names as keys and their manifests as values
  */
-async function getManifests(names) {
+async function getManifests(names, inlineManifests = {}) {
     const obj = {};
     const promises = [];
 
     for (const name of names) {
+        if (Object.hasOwn(inlineManifests, name) && inlineManifests[name]) {
+            obj[name] = inlineManifests[name];
+            continue;
+        }
+
         const promise = new Promise((resolve, reject) => {
             fetch(`/scripts/extensions/${name}/manifest.json`).then(async response => {
                 if (response.ok) {
@@ -560,7 +581,9 @@ async function getManifests(names) {
         promises.push(promise);
     }
 
-    await Promise.allSettled(promises);
+    if (promises.length > 0) {
+        await Promise.allSettled(promises);
+    }
     return obj;
 }
 
@@ -574,6 +597,8 @@ async function activateExtensions() {
     const extensions = Object.entries(manifests).sort((a, b) => sortManifestsByOrder(a[1], b[1]));
     const extensionNames = extensions.map(x => x[0]);
     const promises = [];
+    /** @type {{ name: string, manifest: object, displayName: string }[]} */
+    const eligibleExtensions = [];
 
     for (let entry of extensions) {
         const name = entry[0];
@@ -629,24 +654,7 @@ async function activateExtensions() {
         const isDisabled = extension_settings.disabledExtensions.includes(name);
 
         if (meetsModuleRequirements && meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled) {
-            try {
-                console.debug('Activating extension', name);
-                const promise = addExtensionLocale(name, manifest).finally(() =>
-                    Promise.all([addExtensionScript(name, manifest), addExtensionStyle(name, manifest)]),
-                );
-                await promise
-                    .then(() => {
-                        activeExtensions.add(name);
-                        return callExtensionHook(name, 'activate');
-                    })
-                    .catch(err => {
-                        console.log('Could not activate extension', name, err);
-                        extensionLoadErrors.add(t`Extension "${displayName}" failed to load: ${err}`);
-                    });
-                promises.push(promise);
-            } catch (error) {
-                console.error('Could not activate extension', name, error);
-            }
+            eligibleExtensions.push({ name, manifest, displayName });
         } else if (!meetsModuleRequirements && !isDisabled) {
             console.warn(t`Extension "${name}" did not load. Missing required Extras module(s): "${missingModules.join(', ')}"`);
             extensionLoadErrors.add(t`Extension "${displayName}" did not load. Missing required Extras module(s): "${missingModules.join(', ')}"`);
@@ -661,6 +669,62 @@ async function activateExtensions() {
         } else if (!meetsClientMinimumVersion && !isDisabled) {
             console.warn(t`Extension "${name}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
             extensionLoadErrors.add(t`Extension "${displayName}" did not load. Requires ST client version ${minClientVersion}, but current version is ${clientVersion}.`);
+        }
+    }
+
+    // Concurrently prefetch JS module graphs, CSS stylesheets (in exact loading_order DOM order), and extension locales
+    /** @type {Map<string, Promise<void>>} */
+    const stylePromises = new Map();
+    /** @type {Map<string, { currentLocale: string, data: Record<string, string> }|null>} */
+    const prefetchedLocales = new Map();
+
+    for (const { name, manifest } of eligibleExtensions) {
+        if (manifest.js) {
+            const preloadId = sanitizeSelector(`${name}-js-preload`);
+            if (!document.getElementById(preloadId)) {
+                const preload = document.createElement('link');
+                preload.id = preloadId;
+                preload.rel = 'modulepreload';
+                preload.href = `/scripts/extensions/${name}/${manifest.js}`;
+                document.head.appendChild(preload);
+            }
+        }
+        if (manifest.css) {
+            const stylePromise = addExtensionStyle(name, manifest);
+            stylePromise.catch(() => {});
+            stylePromises.set(name, stylePromise);
+        }
+    }
+
+    await Promise.allSettled(eligibleExtensions.map(async ({ name, manifest }) => {
+        const localePayload = await fetchExtensionLocale(name, manifest);
+        if (localePayload) {
+            prefetchedLocales.set(name, localePayload);
+        }
+    }));
+
+    // Execute extension scripts & activate hooks sequentially in exact loading_order
+    for (const { name, manifest, displayName } of eligibleExtensions) {
+        try {
+            console.debug('Activating extension', name);
+            const localePayload = prefetchedLocales.get(name);
+            if (localePayload) {
+                addLocaleData(localePayload.currentLocale, localePayload.data);
+            }
+            const stylePromise = stylePromises.get(name) ?? Promise.resolve();
+            const promise = Promise.all([addExtensionScript(name, manifest), stylePromise]);
+            await promise
+                .then(() => {
+                    activeExtensions.add(name);
+                    return callExtensionHook(name, 'activate');
+                })
+                .catch(err => {
+                    console.log('Could not activate extension', name, err);
+                    extensionLoadErrors.add(t`Extension "${displayName}" failed to load: ${err}`);
+                });
+            promises.push(promise);
+        } catch (error) {
+            console.error('Could not activate extension', name, error);
         }
     }
 
@@ -689,8 +753,10 @@ function autoConnectInputHandler() {
 }
 
 async function addExtensionsButtonAndMenu() {
-    const buttonHTML = await renderTemplateAsync('wandButton');
-    const extensionsMenuHTML = await renderTemplateAsync('wandMenu');
+    const [buttonHTML, extensionsMenuHTML] = await Promise.all([
+        renderTemplateAsync('wandButton'),
+        renderTemplateAsync('wandMenu'),
+    ]);
 
     $(document.body).append(extensionsMenuHTML);
     $('#leftSendForm').append(buttonHTML);
@@ -803,6 +869,8 @@ function addExtensionStyle(name, manifest) {
                 reject(e);
             };
             document.head.appendChild(link);
+        } else {
+            resolve();
         }
     });
 }
@@ -839,19 +907,22 @@ function addExtensionScript(name, manifest) {
                 }
             };
             document.body.appendChild(script);
+        } else {
+            resolve();
         }
     });
 }
 
 /**
- * Adds a localization data for an extension.
+ * Fetches localization data for an extension without applying it yet.
  * @param {string} name Extension name
  * @param {object} manifest Manifest object
+ * @returns {Promise<{ currentLocale: string, data: Record<string, string> }|null>}
  */
-function addExtensionLocale(name, manifest) {
+function fetchExtensionLocale(name, manifest) {
     // No i18n data in the manifest
     if (!manifest.i18n || typeof manifest.i18n !== 'object') {
-        return Promise.resolve();
+        return Promise.resolve(null);
     }
 
     const currentLocale = getCurrentLocale();
@@ -859,7 +930,7 @@ function addExtensionLocale(name, manifest) {
 
     // Manifest doesn't provide a locale file for the current locale
     if (!localeFile) {
-        return Promise.resolve();
+        return Promise.resolve(null);
     }
 
     return fetch(`/scripts/extensions/${name}/${localeFile}`)
@@ -871,11 +942,13 @@ function addExtensionLocale(name, manifest) {
             const data = await response.json();
 
             if (data && typeof data === 'object') {
-                addLocaleData(currentLocale, data);
+                return { currentLocale, data };
             }
+            return null;
         })
         .catch(err => {
             console.log('Could not load extension locale data for ' + name, err);
+            return null;
         });
 }
 
@@ -1798,7 +1871,12 @@ export async function loadExtensionSettings(settings, versionChanged, enableAuto
     const extensions = await discoverExtensions();
     extensionNames = extensions.map(x => x.name);
     extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));
-    manifests = await getManifests(extensionNames);
+    const inlineManifests = Object.fromEntries(
+        extensions
+            .filter(x => x.manifest && typeof x.manifest === 'object' && !Array.isArray(x.manifest))
+            .map(x => [x.name, x.manifest]),
+    );
+    manifests = await getManifests(extensionNames, inlineManifests);
 
     // An extension without a loadable manifest cannot be used: drop it so state queries
     // and the extensions list do not report a ghost entry (e.g. leftover folder on disk)
