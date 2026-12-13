@@ -3,54 +3,50 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { color, urlHostnameToIPv6, getHasIP } from './util.js';
 
-// Express routers
+// Core Express routers already imported during server initialization
 import { router as userDataRouter } from './users.js';
-import { router as usersPrivateRouter } from './endpoints/users-private.js';
-import { router as usersAdminRouter } from './endpoints/users-admin.js';
-import { router as movingUIRouter } from './endpoints/moving-ui.js';
-import { router as imagesRouter } from './endpoints/images.js';
-import { router as quickRepliesRouter } from './endpoints/quick-replies.js';
-import { router as avatarsRouter } from './endpoints/avatars.js';
-import { router as themesRouter } from './endpoints/themes.js';
-import { router as openAiRouter } from './endpoints/openai.js';
-import { router as googleRouter } from './endpoints/google.js';
-import { router as anthropicRouter } from './endpoints/anthropic.js';
-import { router as tokenizersRouter } from './endpoints/tokenizers.js';
-import { router as presetsRouter } from './endpoints/presets.js';
 import { router as secretsRouter } from './endpoints/secrets.js';
-import { router as thumbnailRouter } from './endpoints/thumbnails.js';
-import { router as novelAiRouter } from './endpoints/novelai.js';
-import { router as extensionsRouter } from './endpoints/extensions.js';
-import { router as assetsRouter } from './endpoints/assets.js';
-import { router as filesRouter } from './endpoints/files.js';
 import { router as charactersRouter } from './endpoints/characters.js';
 import { router as chatsRouter } from './endpoints/chats.js';
 import { router as groupsRouter } from './endpoints/groups.js';
-import { router as worldInfoRouter } from './endpoints/worldinfo.js';
 import { router as statsRouter } from './endpoints/stats.js';
 import { router as contentManagerRouter } from './endpoints/content-manager.js';
 import { router as settingsRouter } from './endpoints/settings.js';
-import { router as backgroundsRouter } from './endpoints/backgrounds.js';
-import { router as spritesRouter } from './endpoints/sprites.js';
-import { router as stableDiffusionRouter } from './endpoints/stable-diffusion.js';
-import { router as hordeRouter } from './endpoints/horde.js';
-import { router as vectorsRouter } from './endpoints/vectors.js';
-import { router as translateRouter } from './endpoints/translate.js';
-import { router as classifyRouter } from './endpoints/classify.js';
-import { router as captionRouter } from './endpoints/caption.js';
-import { router as searchRouter } from './endpoints/search.js';
-import { router as openRouterRouter } from './endpoints/openrouter.js';
-import { router as nanogptRouter } from './endpoints/nanogpt.js';
-import { router as chatCompletionsRouter } from './endpoints/backends/chat-completions.js';
-import { router as koboldRouter } from './endpoints/backends/kobold.js';
-import { router as textCompletionsRouter } from './endpoints/backends/text-completions.js';
-import { router as speechRouter } from './endpoints/speech.js';
-import { router as azureRouter } from './endpoints/azure.js';
-import { router as minimaxRouter } from './endpoints/minimax.js';
-import { router as dataMaidRouter } from './endpoints/data-maid.js';
-import { router as backupsRouter } from './endpoints/backups.js';
-import { router as imageMetadataRouter } from './endpoints/image-metadata.js';
-import { router as volcengineRouter } from './endpoints/volcengine.js';
+
+/**
+ * Mounts an Express router lazily so heavy endpoint dependency graphs (e.g. vectors, tokenizers,
+ * translation, image processing, git clients) are only loaded on the first matching request.
+ * Once resolved, subsequent requests dispatch directly to the cached router without Promise overhead.
+ * @param {import('express').Express} app The Express app
+ * @param {string} mountPath URL mount prefix
+ * @param {() => Promise<{ router: import('express').Router }>} loader Dynamic module importer
+ */
+export function mountLazyRouter(app, mountPath, loader) {
+    /** @type {import('express').Router | null} */
+    let resolvedRouter = null;
+    /** @type {Promise<import('express').Router> | null} */
+    let loadingPromise = null;
+
+    app.use(mountPath, (req, res, next) => {
+        if (resolvedRouter) {
+            return resolvedRouter(req, res, next);
+        }
+
+        if (!loadingPromise) {
+            loadingPromise = loader()
+                .then((mod) => {
+                    resolvedRouter = mod.router;
+                    return resolvedRouter;
+                })
+                .catch((error) => {
+                    loadingPromise = null;
+                    throw error;
+                });
+        }
+
+        loadingPromise.then((router) => router(req, res, next), next);
+    });
+}
 
 /**
  * @typedef {object} ServerStartupResult
@@ -139,52 +135,52 @@ export function redirectDeprecatedEndpoints(app) {
  */
 export function setupPrivateEndpoints(app) {
     app.use('/', userDataRouter);
-    app.use('/api/users', usersPrivateRouter);
-    app.use('/api/users', usersAdminRouter);
-    app.use('/api/moving-ui', movingUIRouter);
-    app.use('/api/images', imagesRouter);
-    app.use('/api/quick-replies', quickRepliesRouter);
-    app.use('/api/avatars', avatarsRouter);
-    app.use('/api/themes', themesRouter);
-    app.use('/api/openai', openAiRouter);
-    app.use('/api/google', googleRouter);
-    app.use('/api/anthropic', anthropicRouter);
-    app.use('/api/tokenizers', tokenizersRouter);
-    app.use('/api/presets', presetsRouter);
+    mountLazyRouter(app, '/api/users', () => import('./endpoints/users-private.js'));
+    mountLazyRouter(app, '/api/users', () => import('./endpoints/users-admin.js'));
+    mountLazyRouter(app, '/api/moving-ui', () => import('./endpoints/moving-ui.js'));
+    mountLazyRouter(app, '/api/images', () => import('./endpoints/images.js'));
+    mountLazyRouter(app, '/api/quick-replies', () => import('./endpoints/quick-replies.js'));
+    mountLazyRouter(app, '/api/avatars', () => import('./endpoints/avatars.js'));
+    mountLazyRouter(app, '/api/themes', () => import('./endpoints/themes.js'));
+    mountLazyRouter(app, '/api/openai', () => import('./endpoints/openai.js'));
+    mountLazyRouter(app, '/api/google', () => import('./endpoints/google.js'));
+    mountLazyRouter(app, '/api/anthropic', () => import('./endpoints/anthropic.js'));
+    mountLazyRouter(app, '/api/tokenizers', () => import('./endpoints/tokenizers.js'));
+    mountLazyRouter(app, '/api/presets', () => import('./endpoints/presets.js'));
     app.use('/api/secrets', secretsRouter);
-    app.use('/thumbnail', thumbnailRouter);
-    app.use('/api/novelai', novelAiRouter);
-    app.use('/api/extensions', extensionsRouter);
-    app.use('/api/assets', assetsRouter);
-    app.use('/api/files', filesRouter);
+    mountLazyRouter(app, '/thumbnail', () => import('./endpoints/thumbnails.js'));
+    mountLazyRouter(app, '/api/novelai', () => import('./endpoints/novelai.js'));
+    mountLazyRouter(app, '/api/extensions', () => import('./endpoints/extensions.js'));
+    mountLazyRouter(app, '/api/assets', () => import('./endpoints/assets.js'));
+    mountLazyRouter(app, '/api/files', () => import('./endpoints/files.js'));
     app.use('/api/characters', charactersRouter);
     app.use('/api/chats', chatsRouter);
     app.use('/api/groups', groupsRouter);
-    app.use('/api/worldinfo', worldInfoRouter);
+    mountLazyRouter(app, '/api/worldinfo', () => import('./endpoints/worldinfo.js'));
     app.use('/api/stats', statsRouter);
-    app.use('/api/backgrounds', backgroundsRouter);
-    app.use('/api/sprites', spritesRouter);
+    mountLazyRouter(app, '/api/backgrounds', () => import('./endpoints/backgrounds.js'));
+    mountLazyRouter(app, '/api/sprites', () => import('./endpoints/sprites.js'));
     app.use('/api/content', contentManagerRouter);
     app.use('/api/settings', settingsRouter);
-    app.use('/api/sd', stableDiffusionRouter);
-    app.use('/api/horde', hordeRouter);
-    app.use('/api/vector', vectorsRouter);
-    app.use('/api/translate', translateRouter);
-    app.use('/api/extra/classify', classifyRouter);
-    app.use('/api/extra/caption', captionRouter);
-    app.use('/api/search', searchRouter);
-    app.use('/api/backends/text-completions', textCompletionsRouter);
-    app.use('/api/openrouter', openRouterRouter);
-    app.use('/api/nanogpt', nanogptRouter);
-    app.use('/api/backends/kobold', koboldRouter);
-    app.use('/api/backends/chat-completions', chatCompletionsRouter);
-    app.use('/api/speech', speechRouter);
-    app.use('/api/azure', azureRouter);
-    app.use('/api/volcengine', volcengineRouter);
-    app.use('/api/minimax', minimaxRouter);
-    app.use('/api/data-maid', dataMaidRouter);
-    app.use('/api/backups', backupsRouter);
-    app.use('/api/image-metadata', imageMetadataRouter);
+    mountLazyRouter(app, '/api/sd', () => import('./endpoints/stable-diffusion.js'));
+    mountLazyRouter(app, '/api/horde', () => import('./endpoints/horde.js'));
+    mountLazyRouter(app, '/api/vector', () => import('./endpoints/vectors.js'));
+    mountLazyRouter(app, '/api/translate', () => import('./endpoints/translate.js'));
+    mountLazyRouter(app, '/api/extra/classify', () => import('./endpoints/classify.js'));
+    mountLazyRouter(app, '/api/extra/caption', () => import('./endpoints/caption.js'));
+    mountLazyRouter(app, '/api/search', () => import('./endpoints/search.js'));
+    mountLazyRouter(app, '/api/backends/text-completions', () => import('./endpoints/backends/text-completions.js'));
+    mountLazyRouter(app, '/api/openrouter', () => import('./endpoints/openrouter.js'));
+    mountLazyRouter(app, '/api/nanogpt', () => import('./endpoints/nanogpt.js'));
+    mountLazyRouter(app, '/api/backends/kobold', () => import('./endpoints/backends/kobold.js'));
+    mountLazyRouter(app, '/api/backends/chat-completions', () => import('./endpoints/backends/chat-completions.js'));
+    mountLazyRouter(app, '/api/speech', () => import('./endpoints/speech.js'));
+    mountLazyRouter(app, '/api/azure', () => import('./endpoints/azure.js'));
+    mountLazyRouter(app, '/api/volcengine', () => import('./endpoints/volcengine.js'));
+    mountLazyRouter(app, '/api/minimax', () => import('./endpoints/minimax.js'));
+    mountLazyRouter(app, '/api/data-maid', () => import('./endpoints/data-maid.js'));
+    mountLazyRouter(app, '/api/backups', () => import('./endpoints/backups.js'));
+    mountLazyRouter(app, '/api/image-metadata', () => import('./endpoints/image-metadata.js'));
 }
 
 /**

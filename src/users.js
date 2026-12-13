@@ -10,7 +10,6 @@ import { Buffer } from 'node:buffer';
 import storage from 'node-persist';
 import express from 'express';
 import mime from 'mime-types';
-import archiver from 'archiver';
 import _ from 'lodash';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import sanitize from 'sanitize-filename';
@@ -21,8 +20,7 @@ import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache
 import { allowKeysExposure, readSecret, writeSecret, SECRETS_FILE } from './endpoints/secrets.js';
 import { getContentOfType } from './endpoints/content-manager.js';
 import { serverDirectory } from './server-directory.js';
-import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';
-import { extensionsEnabledFeatureGuard } from './endpoints/extensions.js';
+import { extensionsEnabledFeatureGuard, filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 
 export const KEY_PREFIX = 'user:';
 const AVATAR_PREFIX = 'avatar:';
@@ -1153,6 +1151,7 @@ export async function createBackupArchive(handle, response) {
     const directories = getUserDirectories(handle);
 
     console.info('Backup requested for', handle);
+    const { default: archiver } = await import('archiver');
     const archive = archiver('zip');
 
     archive.on('error', function (err) {

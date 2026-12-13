@@ -7,6 +7,7 @@ import { CheckRepoActions, default as simpleGit } from 'simple-git';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { color, getConfigValue, isValidUrl } from '../util.js';
+import { extensionsEnabledFeatureGuard } from '../express-common.js';
 import { createGitClient } from '../git/client.js';
 
 const gitBackend = getConfigValue('git.backend', 'auto');
@@ -65,18 +66,7 @@ async function checkIfRepoIsUpToDate(extensionPath) {
 
 export const router = express.Router();
 
-/**
- * Feature flag guard: don't allow calling any of the endpoints if extensions are disabled
- * @type {import('express').RequestHandler}
- */
-export const extensionsEnabledFeatureGuard = (_, response, next) => {
-    const enabled = !!getConfigValue('extensions.enabled', true, 'boolean');
-    if (!enabled) {
-        response.sendStatus(404);
-        return;
-    }
-    next();
-};
+export { extensionsEnabledFeatureGuard };
 
 router.use(extensionsEnabledFeatureGuard);
 

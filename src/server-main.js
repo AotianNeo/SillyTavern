@@ -282,7 +282,10 @@ setupPrivateEndpoints(app);
  * @returns {Promise<void>}
  */
 async function preSetupTasks() {
-    const version = await getVersion();
+    const versionPromise = getVersion();
+    const directoriesPromise = getUserDirectoriesList();
+
+    const version = await versionPromise;
 
     // Print formatted header
     console.log();
@@ -298,19 +301,23 @@ async function preSetupTasks() {
     }
     console.log();
 
-    const directories = await getUserDirectoriesList();
-    await migrateGroupChatsMetadataFormat(directories);
-    await checkForNewContent(directories);
-    await diskCache.verify(directories);
+    const directories = await directoriesPromise;
+    await Promise.all([
+        migrateGroupChatsMetadataFormat(directories),
+        checkForNewContent(directories),
+        diskCache.verify(directories),
+    ]);
     migrateFlatSecrets(directories);
     cleanUploads();
     migrateAccessLog();
 
-    await settingsInit();
-    await statsInit();
-
     const pluginsDirectory = path.join(serverDirectory, 'plugins');
-    const cleanupPlugins = await loadPlugins(app, pluginsDirectory);
+    const [cleanupPlugins] = await Promise.all([
+        loadPlugins(app, pluginsDirectory),
+        settingsInit(),
+        statsInit(),
+        webpackMiddleware.runWebpackCompiler({ pruneCache: true }),
+    ]);
     const consoleTitle = process.title;
 
     let isExiting = false;
@@ -349,9 +356,6 @@ async function preSetupTasks() {
 
     // Add request proxy.
     initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
-
-    // Wait for frontend libs to compile
-    await webpackMiddleware.runWebpackCompiler({ pruneCache: true });
 }
 
 /**
