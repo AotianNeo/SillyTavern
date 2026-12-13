@@ -39,8 +39,6 @@ const LAZY_TEMPLATE_SPECS = {
     [system_message_types.HELP]: () => ({ templateId: 'help' }),
     [system_message_types.HOTKEYS]: () => ({ templateId: 'hotkeys' }),
     [system_message_types.FORMATTING]: () => ({ templateId: 'formatting' }),
-    [system_message_types.WELCOME]: () => ({ templateId: 'welcome', data: { displayVersion } }),
-    [system_message_types.ASSISTANT_NOTE]: () => ({ templateId: 'assistantNote' }),
 };
 
 /** @type {Set<string>} */
@@ -98,9 +96,11 @@ export async function initSystemMessages() {
     loadedLazyTemplates.clear();
     pendingLazyTemplateLoads.clear();
 
-    // Fetch only boot-critical templates in parallel; defer help/hotkeys/formatting/welcome/assistantNote until first use
-    const [welcomePromptMes] = await Promise.all([
+    // Fetch boot-critical templates in parallel; defer help/hotkeys/formatting until first use
+    const [welcomeMes, welcomePromptMes, assistantNoteMes] = await Promise.all([
+        renderTemplateAsync('welcome', { displayVersion }),
         renderTemplateAsync('welcomePrompt'),
+        renderTemplateAsync('assistantNote'),
     ]);
 
     /** @type {ChatMessage} */
@@ -135,7 +135,7 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         welcome: lodash.merge(structuredClone(defaultMessage), {
-            mes: '',
+            mes: welcomeMes,
             extra: {
                 uses_system_ui: true,
             },
@@ -158,7 +158,7 @@ export async function initSystemMessages() {
         }),
         /** @type {ChatMessage} */
         assistant_note: lodash.merge(structuredClone(defaultMessage), {
-            mes: '',
+            mes: assistantNoteMes,
             extra: {
                 uses_system_ui: true,
                 isSmallSys: true,
@@ -263,10 +263,8 @@ function dispatchSystemMessage(type, newMessage) {
  * @param {ChatMessageExtra} [extra] Additional data to be added to the message
  */
 export function sendSystemMessage(type, text, extra = {}) {
-    // Load on-demand help/formatting/hotkeys/welcome templates asynchronously to avoid sync XHR;
-    // keep ASSISTANT_NOTE synchronous for callers like newAssistantChat() that expect chat to be populated immediately.
+    // Load on-demand help/formatting/hotkeys templates asynchronously to avoid sync XHR.
     if (!text
-        && type !== system_message_types.ASSISTANT_NOTE
         && Object.hasOwn(LAZY_TEMPLATE_SPECS, type)
         && !loadedLazyTemplates.has(type)) {
         ensureLazyTemplateLoadedAsync(type).then(() => {

@@ -485,13 +485,13 @@ input[type='checkbox']:focus-visible {
 .mes_bias:empty,
 .mes:not(.reasoning) .mes_reasoning_details,
 .mes_reasoning_details:not([open]) .mes_reasoning_actions,
-.mes_reasoning_details.reasoning_editing .mes_reasoning,
-.mes_reasoning_details.reasoning_editing .mes_reasoning_header,
-.mes_reasoning_details.reasoning_editing .mes_reasoning_actions .mes_button:not(.edit_button),
-.mes_reasoning_details:not(.reasoning_editing) .mes_reasoning_actions .edit_button,
-.mes_block:has(.edit_textarea) .mes_reasoning_details.reasoning_editing .mes_reasoning_actions,
+.mes_reasoning_details:has(.reasoning_edit_textarea) .mes_reasoning,
+.mes_reasoning_details:has(.reasoning_edit_textarea) .mes_reasoning_header,
+.mes_reasoning_details:has(.reasoning_edit_textarea) .mes_reasoning_actions .mes_button:not(.edit_button),
+.mes_reasoning_details:not(:has(.reasoning_edit_textarea)) .mes_reasoning_actions .edit_button,
+.mes_block:has(.edit_textarea):has(.reasoning_edit_textarea) .mes_reasoning_actions,
 .mes.reasoning:has(.mes_reasoning_details[data-has-content="true"]) .mes_edit_add_reasoning,
-.mes:has(.mes_reasoning_details.reasoning_editing) .mes_edit_add_reasoning,
+.mes:has(.mes_reasoning_details .reasoning_edit_textarea) .mes_edit_add_reasoning,
 .mes_reasoning_details:not([data-has-content="true"]) .mes_reasoning_arrow,
 .mes_reasoning_details:not([data-has-content="true"]) .mes_reasoning,
 .mes_reasoning_details:not([data-has-content="true"]) .mes_reasoning_copy {
@@ -505,7 +505,7 @@ input[type='checkbox']:focus-visible {
 /** If hidden reasoning should not be shown, we hide all blocks that don't have content,
  * except the one currently being edited.
  */
-#chat:not([data-show-hidden-reasoning="true"]) .mes_reasoning_details:not([data-has-content="true"]):not(.reasoning_editing) {
+#chat:not([data-show-hidden-reasoning="true"]) .mes_reasoning_details:not([data-has-content="true"]):not(:has(.reasoning_edit_textarea)) {
     display: none;
 }
 

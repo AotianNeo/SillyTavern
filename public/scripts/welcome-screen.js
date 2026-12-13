@@ -231,7 +231,7 @@ export async function openWelcomeScreen({ force = false, expand = false } = {}) 
 
     const recentChats = await getRecentChats();
     const chatAfterFetch = getCurrentChatId();
-    if (chatAfterFetch !== currentChatId) {
+    if (chatAfterFetch !== currentChatId || (chat.length > 0 && !force)) {
         console.debug('Chat changed while fetching recent chats.');
         return;
     }
@@ -242,8 +242,14 @@ export async function openWelcomeScreen({ force = false, expand = false } = {}) 
         $('#chat').empty();
     }
 
-    await sendWelcomePanel(recentChats, expand);
+    const panelMounted = await sendWelcomePanel(recentChats, expand, { force });
+    if (!panelMounted) {
+        return;
+    }
     await unshallowPermanentAssistant();
+    if (getCurrentChatId() !== currentChatId || (chat.length > 0 && !force)) {
+        return;
+    }
     sendAssistantMessage();
     sendWelcomePrompt();
 }
@@ -311,14 +317,17 @@ function sendWelcomePrompt() {
  * Sends the welcome panel to the chat.
  * @param {RecentChat[]} chats List of recent chats
  * @param {boolean} [expand=false] If true, expands the recent chats section
+ * @param {object} [options] Additional options
+ * @param {boolean} [options.force=false] If true, forces mounting even if chat is non-empty
+ * @returns {Promise<boolean>} True if the welcome panel was mounted
  */
-async function sendWelcomePanel(chats, expand = false) {
+async function sendWelcomePanel(chats, expand = false, { force = false } = {}) {
     try {
         const chatElement = document.getElementById('chat');
         const sendTextArea = document.getElementById('send_textarea');
         if (!chatElement) {
             console.error('Chat element not found');
-            return;
+            return false;
         }
         const templateData = {
             chats,
@@ -327,6 +336,9 @@ async function sendWelcomePanel(chats, expand = false) {
             more: chats.some(chat => chat.hidden),
         };
         const template = await renderTemplateAsync('welcomePanel', templateData);
+        if (getCurrentChatId() !== undefined || (chat.length > 0 && !force)) {
+            return false;
+        }
         const fragment = document.createRange().createContextualFragment(template);
         fragment.querySelectorAll('.welcomePanel').forEach((root) => {
             const recentHiddenClass = 'recentHidden';
@@ -465,8 +477,10 @@ async function sendWelcomePanel(chats, expand = false) {
                 }
             });
         }
+        return true;
     } catch (error) {
         console.error('Welcome screen error:', error);
+        return false;
     }
 }
 

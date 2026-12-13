@@ -1318,7 +1318,6 @@ function setReasoningEventHandlers() {
         textarea.classList.add('reasoning_edit_textarea');
         textarea.value = reasoning;
         $(textarea).insertBefore(reasoningBlock);
-        messageBlock.find('.mes_reasoning_details').addClass('reasoning_editing');
 
         if (!CSS.supports('field-sizing', 'content')) {
             const resetHeight = function () {
@@ -1362,10 +1361,12 @@ function setReasoningEventHandlers() {
         }
 
         const textarea = messageBlock.find('.reasoning_edit_textarea');
+        if (!textarea.length) {
+            return;
+        }
         let newReasoning = String(textarea.val());
         newReasoning = substituteParams(newReasoning);
         textarea.remove();
-        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
         if (newReasoning === message.extra.reasoning) {
             closeReasoningDetailsWithoutContent(messageBlock);
             return;
@@ -1386,7 +1387,6 @@ function setReasoningEventHandlers() {
         const { messageBlock } = getMessageFromJquery(this);
         const textarea = messageBlock.find('.reasoning_edit_textarea');
         textarea.remove();
-        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
 
         messageBlock.find('.mes_reasoning_edit_cancel:visible').trigger('click');
 
@@ -1445,7 +1445,6 @@ function setReasoningEventHandlers() {
         updateMessageBlock(messageId, message, { rerenderMessage: !messageBlock.find('.edit_textarea').length });
         const textarea = messageBlock.find('.reasoning_edit_textarea');
         textarea.remove();
-        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
         await eventSource.emit(event_types.MESSAGE_REASONING_DELETED, messageId);
     });
 
@@ -1746,10 +1745,16 @@ export async function loadReasoningTemplates(data) {
     UI.$select.val(power_user.reasoning.name);
 }
 
+let isReasoningInitialized = false;
+
 /**
  * Initializes reasoning settings and event handlers.
  */
 export function initReasoning() {
+    if (isReasoningInitialized) {
+        return;
+    }
+    isReasoningInitialized = true;
     loadReasoningSettings();
     setReasoningEventHandlers();
     registerReasoningSlashCommands();
