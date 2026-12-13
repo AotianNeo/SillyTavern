@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
 import http2 from 'node:http2';
 import process from 'node:process';
 import { Readable } from 'node:stream';
@@ -11,11 +12,9 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 
 import yaml from 'yaml';
-import { sync as commandExistsSync } from 'command-exists';
 import _ from 'lodash';
 import yauzl from 'yauzl';
 import mime from 'mime-types';
-import { default as simpleGit } from 'simple-git';
 import chalk from 'chalk';
 import bytes from 'bytes';
 import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './constants.js';
@@ -133,6 +132,23 @@ export function getBasicAuthHeader(auth) {
  * Also returns the agent string for the Horde API.
  * @returns {Promise<{agent: string, pkgVersion: string, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isLatest: boolean}>} Version info object
  */
+/**
+ * Runs a git command directly without spawning a shell.
+ * @param {string[]} args Git CLI arguments
+ * @returns {Promise<string>} Trimmed stdout
+ */
+function execGit(args) {
+    return new Promise((resolve, reject) => {
+        execFile('git', args, { cwd: serverDirectory, windowsHide: true }, (error, stdout) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            resolve(stdout.trim());
+        });
+    });
+}
+
 export async function getVersion() {
     let pkgVersion = 'UNKNOWN';
     let gitRevision = null;
@@ -144,25 +160,34 @@ export async function getVersion() {
         const require = createRequire(import.meta.url);
         const pkgJson = require(path.join(serverDirectory, './package.json'));
         pkgVersion = pkgJson.version;
-        if (commandExistsSync('git')) {
-            const git = simpleGit({ baseDir: serverDirectory });
-            gitRevision = await git.revparse(['--short', 'HEAD']);
-            gitBranch = await git.revparse(['--abbrev-ref', 'HEAD']);
-            commitDate = await git.show(['-s', '--format=%ci', gitRevision]);
 
-            const trackingBranch = await git.revparse(['--abbrev-ref', '@{u}']);
+        const [logResult, branchResult, remoteResult] = await Promise.allSettled([
+            execGit(['log', '-1', '--format=%h\n%H\n%ci']),
+            execGit(['rev-parse', '--abbrev-ref', 'HEAD']),
+            execGit(['rev-parse', '@{u}']),
+        ]);
 
-            // Might fail, but exception is caught. Just don't run anything relevant after in this block...
-            const localLatest = await git.revparse(['HEAD']);
-            const remoteLatest = await git.revparse([trackingBranch]);
-            isLatest = localLatest === remoteLatest;
+        let localLatest = null;
+        if (logResult.status === 'fulfilled' && logResult.value) {
+            const [shortHash, fullHash, date] = logResult.value.split('\n');
+            gitRevision = shortHash || null;
+            localLatest = fullHash || null;
+            commitDate = date?.trim() || null;
+        }
+
+        if (branchResult.status === 'fulfilled' && branchResult.value) {
+            gitBranch = branchResult.value;
+        }
+
+        if (localLatest && remoteResult.status === 'fulfilled' && remoteResult.value) {
+            isLatest = localLatest === remoteResult.value;
         }
     } catch {
         // suppress exception
     }
 
     const agent = `SillyTavern:${pkgVersion}:Cohee#1207`;
-    return { agent, pkgVersion, gitRevision, gitBranch, commitDate: commitDate?.trim() ?? null, isLatest };
+    return { agent, pkgVersion, gitRevision, gitBranch, commitDate, isLatest };
 }
 
 /**

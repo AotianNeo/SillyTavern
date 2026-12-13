@@ -10,6 +10,19 @@ export const jsonParser = noopMiddleware;
 export const urlencodedParser = noopMiddleware;
 
 /**
+ * Feature flag guard: don't allow calling any of the endpoints if extensions are disabled.
+ * @type {import('express').RequestHandler}
+ */
+export const extensionsEnabledFeatureGuard = (_, response, next) => {
+    const enabled = !!getConfigValue('extensions.enabled', true, 'boolean');
+    if (!enabled) {
+        response.sendStatus(404);
+        return;
+    }
+    next();
+};
+
+/**
  * Gets the IP address of the client from the request object.
  * @param {import('express').Request} req Request object
  * @returns {string} IP address of the client
