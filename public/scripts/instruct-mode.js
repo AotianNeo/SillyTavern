@@ -664,6 +664,90 @@ function selectMatchingContextTemplate(name) {
     }
 }
 
+const INSTRUCT_SYSTEM_PROMPT_RE = /{{(systemPrompt)}}/gi;
+
+/** @type {ReadonlyArray<import('./macros.js').Macro>} */
+const INSTRUCT_MACROS_BEFORE_SYSTEM = Object.freeze([
+    // Instruct template macros
+    {
+        regex: /{{(instructStoryStringPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.story_string_prefix : '',
+    },
+    {
+        regex: /{{(instructStoryStringSuffix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.story_string_suffix : '',
+    },
+    {
+        regex: /{{(instructInput|instructUserPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.input_sequence : '',
+    },
+    {
+        regex: /{{(instructUserSuffix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.input_suffix : '',
+    },
+    {
+        regex: /{{(instructOutput|instructAssistantPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.output_sequence : '',
+    },
+    {
+        regex: /{{(instructSeparator|instructAssistantSuffix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.output_suffix : '',
+    },
+    {
+        regex: /{{(instructSystemPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.system_sequence : '',
+    },
+    {
+        regex: /{{(instructSystemSuffix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.system_suffix : '',
+    },
+    {
+        regex: /{{(instructFirstOutput|instructFirstAssistantPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? (power_user.instruct.first_output_sequence || power_user.instruct.output_sequence) : '',
+    },
+    {
+        regex: /{{(instructLastOutput|instructLastAssistantPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? (power_user.instruct.last_output_sequence || power_user.instruct.output_sequence) : '',
+    },
+    {
+        regex: /{{(instructStop)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.stop_sequence : '',
+    },
+    {
+        regex: /{{(instructUserFiller)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.user_alignment_message : '',
+    },
+    {
+        regex: /{{(instructSystemInstructionPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? power_user.instruct.last_system_sequence : '',
+    },
+    {
+        regex: /{{(instructFirstInput|instructFirstUserPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? (power_user.instruct.first_input_sequence || power_user.instruct.input_sequence) : '',
+    },
+    {
+        regex: /{{(instructLastInput|instructLastUserPrefix)}}/gi,
+        replace: () => power_user.instruct.enabled ? (power_user.instruct.last_input_sequence || power_user.instruct.input_sequence) : '',
+    },
+]);
+
+/** @type {ReadonlyArray<import('./macros.js').Macro>} */
+const INSTRUCT_MACROS_AFTER_SYSTEM = Object.freeze([
+    {
+        regex: /{{(defaultSystemPrompt|instructSystem|instructSystemPrompt)}}/gi,
+        replace: () => power_user.sysprompt.enabled ? power_user.sysprompt.content : '',
+    },
+    // Context template macros
+    {
+        regex: /{{(chatSeparator)}}/gi,
+        replace: () => power_user.context.example_separator,
+    },
+    {
+        regex: /{{(chatStart)}}/gi,
+        replace: () => power_user.context.chat_start,
+    },
+]);
+
 /**
  * Replaces instruct mode macros in the given input string.
  * @param {Object<string, *>} env - Map of macro names to the values they'll be substituted with. If the param
@@ -671,117 +755,17 @@ function selectMatchingContextTemplate(name) {
  * @returns {import('./macros.js').Macro[]} Macro objects.
  */
 export function getInstructMacros(env) {
-    /** @type {{ key: string,value: string, enabled: boolean }[]} */
-    const instructMacros = [
-        // Instruct template macros
+    return [
+        ...INSTRUCT_MACROS_BEFORE_SYSTEM,
+        // System prompt macro (depends on env.charPrompt)
         {
-            key: 'instructStoryStringPrefix',
-            value: power_user.instruct.story_string_prefix,
-            enabled: power_user.instruct.enabled,
+            regex: INSTRUCT_SYSTEM_PROMPT_RE,
+            replace: () => power_user.sysprompt.enabled
+                ? (power_user.prefer_character_prompt && env.charPrompt ? env.charPrompt : power_user.sysprompt.content)
+                : '',
         },
-        {
-            key: 'instructStoryStringSuffix',
-            value: power_user.instruct.story_string_suffix,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructInput|instructUserPrefix',
-            value: power_user.instruct.input_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructUserSuffix',
-            value: power_user.instruct.input_suffix,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructOutput|instructAssistantPrefix',
-            value: power_user.instruct.output_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructSeparator|instructAssistantSuffix',
-            value: power_user.instruct.output_suffix,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructSystemPrefix',
-            value: power_user.instruct.system_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructSystemSuffix',
-            value: power_user.instruct.system_suffix,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructFirstOutput|instructFirstAssistantPrefix',
-            value: power_user.instruct.first_output_sequence || power_user.instruct.output_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructLastOutput|instructLastAssistantPrefix',
-            value: power_user.instruct.last_output_sequence || power_user.instruct.output_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructStop',
-            value: power_user.instruct.stop_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructUserFiller',
-            value: power_user.instruct.user_alignment_message,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructSystemInstructionPrefix',
-            value: power_user.instruct.last_system_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructFirstInput|instructFirstUserPrefix',
-            value: power_user.instruct.first_input_sequence || power_user.instruct.input_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        {
-            key: 'instructLastInput|instructLastUserPrefix',
-            value: power_user.instruct.last_input_sequence || power_user.instruct.input_sequence,
-            enabled: power_user.instruct.enabled,
-        },
-        // System prompt macros
-        {
-            key: 'systemPrompt',
-            value: power_user.prefer_character_prompt && env.charPrompt ? env.charPrompt : power_user.sysprompt.content,
-            enabled: power_user.sysprompt.enabled,
-        },
-        {
-            key: 'defaultSystemPrompt|instructSystem|instructSystemPrompt',
-            value: power_user.sysprompt.content,
-            enabled: power_user.sysprompt.enabled,
-        },
-        // Context template macros
-        {
-            key: 'chatSeparator',
-            value: power_user.context.example_separator,
-            enabled: true,
-        },
-        {
-            key: 'chatStart',
-            value: power_user.context.chat_start,
-            enabled: true,
-        },
+        ...INSTRUCT_MACROS_AFTER_SYSTEM,
     ];
-
-    const macros = [];
-
-    for (const { key, value, enabled } of instructMacros) {
-        const regex = new RegExp(`{{(${key})}}`, 'gi');
-        const replace = () => enabled ? value : '';
-        macros.push({ regex, replace });
-    }
-
-    return macros;
 }
 
 jQuery(() => {

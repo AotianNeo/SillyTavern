@@ -66,27 +66,27 @@ const TOKENIZER_URLS = {
     [tokenizers.GPT2]: {
         encode: '/api/tokenizers/gpt2/encode',
         decode: '/api/tokenizers/gpt2/decode',
-        count: '/api/tokenizers/gpt2/encode',
+        count: '/api/tokenizers/gpt2/encode?countOnly=1',
     },
     [tokenizers.OPENAI]: {
         encode: '/api/tokenizers/openai/encode',
         decode: '/api/tokenizers/openai/decode',
-        count: '/api/tokenizers/openai/encode',
+        count: '/api/tokenizers/openai/encode?countOnly=1',
     },
     [tokenizers.LLAMA]: {
         encode: '/api/tokenizers/llama/encode',
         decode: '/api/tokenizers/llama/decode',
-        count: '/api/tokenizers/llama/encode',
+        count: '/api/tokenizers/llama/encode?countOnly=1',
     },
     [tokenizers.NERD]: {
         encode: '/api/tokenizers/nerdstash/encode',
         decode: '/api/tokenizers/nerdstash/decode',
-        count: '/api/tokenizers/nerdstash/encode',
+        count: '/api/tokenizers/nerdstash/encode?countOnly=1',
     },
     [tokenizers.NERD2]: {
         encode: '/api/tokenizers/nerdstash_v2/encode',
         decode: '/api/tokenizers/nerdstash_v2/decode',
-        count: '/api/tokenizers/nerdstash_v2/encode',
+        count: '/api/tokenizers/nerdstash_v2/encode?countOnly=1',
     },
     [tokenizers.API_KOBOLD]: {
         count: '/api/tokenizers/remote/kobold/count',
@@ -95,57 +95,57 @@ const TOKENIZER_URLS = {
     [tokenizers.MISTRAL]: {
         encode: '/api/tokenizers/mistral/encode',
         decode: '/api/tokenizers/mistral/decode',
-        count: '/api/tokenizers/mistral/encode',
+        count: '/api/tokenizers/mistral/encode?countOnly=1',
     },
     [tokenizers.YI]: {
         encode: '/api/tokenizers/yi/encode',
         decode: '/api/tokenizers/yi/decode',
-        count: '/api/tokenizers/yi/encode',
+        count: '/api/tokenizers/yi/encode?countOnly=1',
     },
     [tokenizers.CLAUDE]: {
         encode: '/api/tokenizers/claude/encode',
         decode: '/api/tokenizers/claude/decode',
-        count: '/api/tokenizers/claude/encode',
+        count: '/api/tokenizers/claude/encode?countOnly=1',
     },
     [tokenizers.LLAMA3]: {
         encode: '/api/tokenizers/llama3/encode',
         decode: '/api/tokenizers/llama3/decode',
-        count: '/api/tokenizers/llama3/encode',
+        count: '/api/tokenizers/llama3/encode?countOnly=1',
     },
     [tokenizers.GEMMA]: {
         encode: '/api/tokenizers/gemma/encode',
         decode: '/api/tokenizers/gemma/decode',
-        count: '/api/tokenizers/gemma/encode',
+        count: '/api/tokenizers/gemma/encode?countOnly=1',
     },
     [tokenizers.JAMBA]: {
         encode: '/api/tokenizers/jamba/encode',
         decode: '/api/tokenizers/jamba/decode',
-        count: '/api/tokenizers/jamba/encode',
+        count: '/api/tokenizers/jamba/encode?countOnly=1',
     },
     [tokenizers.QWEN2]: {
         encode: '/api/tokenizers/qwen2/encode',
         decode: '/api/tokenizers/qwen2/decode',
-        count: '/api/tokenizers/qwen2/encode',
+        count: '/api/tokenizers/qwen2/encode?countOnly=1',
     },
     [tokenizers.COMMAND_R]: {
         encode: '/api/tokenizers/command-r/encode',
         decode: '/api/tokenizers/command-r/decode',
-        count: '/api/tokenizers/command-r/encode',
+        count: '/api/tokenizers/command-r/encode?countOnly=1',
     },
     [tokenizers.COMMAND_A]: {
         encode: '/api/tokenizers/command-a/encode',
         decode: '/api/tokenizers/command-a/decode',
-        count: '/api/tokenizers/command-a/encode',
+        count: '/api/tokenizers/command-a/encode?countOnly=1',
     },
     [tokenizers.NEMO]: {
         encode: '/api/tokenizers/nemo/encode',
         decode: '/api/tokenizers/nemo/decode',
-        count: '/api/tokenizers/nemo/encode',
+        count: '/api/tokenizers/nemo/encode?countOnly=1',
     },
     [tokenizers.DEEPSEEK]: {
         encode: '/api/tokenizers/deepseek/encode',
         decode: '/api/tokenizers/deepseek/decode',
-        count: '/api/tokenizers/deepseek/encode',
+        count: '/api/tokenizers/deepseek/encode?countOnly=1',
     },
     [tokenizers.API_TEXTGENERATIONWEBUI]: {
         encode: '/api/tokenizers/remote/textgenerationwebui/encode',
@@ -844,22 +844,23 @@ export function countTokensOpenAI(messages, full = false) {
  * @returns {Promise<number>} Token count.
  */
 export async function countTokensOpenAIAsync(messages, full = false) {
-    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${getTokenizerModel()}`;
+    const model = getTokenizerModel();
+    const tokenizerEndpoint = `/api/tokenizers/openai/count?model=${model}`;
     const cacheObject = getTokenCacheObject();
 
     if (!Array.isArray(messages)) {
         messages = [messages];
     }
 
+    if (messages.length > 0 && model === 'claude') {
+        full = true;
+    }
+
     let token_count = 0;
+    /** @type {Map<string, { message: object, cacheKey: string, occurrences: number }>} */
+    const uncachedByKey = new Map();
 
     for (const message of messages) {
-        const model = getTokenizerModel();
-
-        if (model === 'claude') {
-            full = true;
-        }
-
         const hash = getStringHash(JSON.stringify(message));
         const cacheKey = `${model}-${hash}`;
         const cachedCount = cacheObject[cacheKey];
@@ -867,17 +868,57 @@ export async function countTokensOpenAIAsync(messages, full = false) {
         if (typeof cachedCount === 'number') {
             token_count += cachedCount;
         } else {
-            const data = await jQuery.ajax({
-                async: true,
-                type: 'POST', //
-                url: tokenizerEndpoint,
-                data: JSON.stringify([message]),
-                dataType: 'json',
-                contentType: 'application/json',
-            });
+            const existing = uncachedByKey.get(cacheKey);
+            if (existing) {
+                existing.occurrences++;
+            } else {
+                uncachedByKey.set(cacheKey, { message, cacheKey, occurrences: 1 });
+            }
+        }
+    }
 
-            token_count += Number(data.token_count);
-            cacheObject[cacheKey] = Number(data.token_count);
+    if (uncachedByKey.size > 0) {
+        const uncachedItems = Array.from(uncachedByKey.values());
+        const batchUrl = uncachedItems.length > 1
+            ? `${tokenizerEndpoint}&perMessage=1`
+            : tokenizerEndpoint;
+
+        const data = await jQuery.ajax({
+            async: true,
+            type: 'POST',
+            url: batchUrl,
+            data: JSON.stringify(uncachedItems.map(item => item.message)),
+            dataType: 'json',
+            contentType: 'application/json',
+        });
+
+        if (Array.isArray(data?.counts) && data.counts.length === uncachedItems.length) {
+            for (let i = 0; i < uncachedItems.length; i++) {
+                const item = uncachedItems[i];
+                const count = Number(data.counts[i]);
+                cacheObject[item.cacheKey] = count;
+                token_count += count * item.occurrences;
+            }
+        } else if (uncachedItems.length === 1 && data && typeof data.token_count !== 'undefined') {
+            const item = uncachedItems[0];
+            const count = Number(data.token_count);
+            cacheObject[item.cacheKey] = count;
+            token_count += count * item.occurrences;
+        } else {
+            // Automatic fallback if a legacy server returns aggregate shape without per-message counts
+            for (const item of uncachedItems) {
+                const singleData = await jQuery.ajax({
+                    async: true,
+                    type: 'POST',
+                    url: tokenizerEndpoint,
+                    data: JSON.stringify([item.message]),
+                    dataType: 'json',
+                    contentType: 'application/json',
+                });
+                const count = Number(singleData.token_count);
+                cacheObject[item.cacheKey] = count;
+                token_count += count * item.occurrences;
+            }
         }
     }
 

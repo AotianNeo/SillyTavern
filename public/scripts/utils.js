@@ -865,6 +865,46 @@ export async function initScrollHeight(element) {
 }
 
 /**
+ * Sets the heights of multiple elements to their scroll heights in a single read-then-write batch
+ * to avoid interleaved forced layout reflows.
+ * @param {Iterable<HTMLElement|JQuery<HTMLElement>>} elements The elements to initialize the scroll height of.
+ * @returns {Promise<void>} A promise that resolves when all scroll heights have been initialized.
+ */
+export async function initScrollHeightBatch(elements) {
+    if (!elements) {
+        return;
+    }
+
+    await delay(1);
+
+    /** @type {{ el: HTMLElement, newHeight: number }[]} */
+    const updates = [];
+
+    // Read all scrollHeight / clientHeight values before performing any style writes
+    for (const item of elements) {
+        const el = item instanceof HTMLElement ? item : $(item)[0];
+        if (!(el instanceof HTMLElement)) {
+            continue;
+        }
+        const curHeight = el.clientHeight;
+        const curScrollHeight = el.scrollHeight;
+        const diff = curScrollHeight - curHeight;
+
+        if (diff < 3) {
+            continue;
+        }
+
+        updates.push({ el, newHeight: curScrollHeight + 3 });
+    }
+
+    // Apply all height writes in a single pass
+    for (let i = 0; i < updates.length; i++) {
+        const { el, newHeight } = updates[i];
+        el.style.height = `${newHeight}px`;
+    }
+}
+
+/**
  * Compares elements by their CSS order property. Used for sorting.
  * @param {any} a The first element.
  * @param {any} b The second element.
@@ -1008,12 +1048,20 @@ export function formatTime(seconds) {
  * countOccurrences('Hello, world!', 'x'); // 0
  */
 export function countOccurrences(string, character) {
-    let count = 0;
+    if (!string) {
+        return 0;
+    }
 
-    for (let i = 0; i < string.length; i++) {
-        if (string.substring(i, i + character.length) === character) {
-            count++;
-        }
+    if (!character) {
+        return character === '' ? string.length : 0;
+    }
+
+    let count = 0;
+    let pos = 0;
+
+    while ((pos = string.indexOf(character, pos)) !== -1) {
+        count++;
+        pos += 1;
     }
 
     return count;

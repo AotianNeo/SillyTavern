@@ -280,6 +280,16 @@ export class ReasoningHandler {
     #isParsingReasoning = false;
     /** @type {number?} When reasoning is being parsed manually, and the reasoning has ended, this will be the index at which the actual messages starts */
     #parsingReasoningMesStartIndex = null;
+    /** @type {boolean} True while actively streaming live reasoning tokens */
+    #isStreaming = false;
+    /** @type {HTMLElement?} Cached add reasoning button DOM element `.mes_edit_add_reasoning` */
+    #addReasoningButtonDom = null;
+    /** @type {string?} Cache key of the last rendered reasoning DOM state */
+    #lastRenderedKey = null;
+    /** @type {string?} Cache key of the last rendered raw reasoning text */
+    #lastRenderedRawReasoning = null;
+    /** @type {number?} Message ID of the last rendered reasoning DOM state */
+    #lastRenderedMessageId = null;
 
     /**
      * @param {Date?} [timeStarted=null] - When the generation started
@@ -370,6 +380,10 @@ export class ReasoningHandler {
 
         // Prefill main dom element, as message might not have been rendered yet
         this.messageDom = messageElement;
+        this.#isStreaming = false;
+        this.#lastRenderedKey = null;
+        this.#lastRenderedRawReasoning = null;
+        this.#lastRenderedMessageId = null;
 
         // Make sure reset correctly clears all relevant states
         if (reset) {
@@ -464,6 +478,9 @@ export class ReasoningHandler {
             this.state = ReasoningState.Thinking;
             this.startTime = this.initialTime;
         }
+        if (this.state === ReasoningState.Thinking) {
+            this.#isStreaming = true;
+        }
         if ((this.#isHiddenReasoningModel || !reasoningChanged) && mesChanged && this.state === ReasoningState.Thinking) {
             this.endTime = new Date();
             await this.finish(messageId);
@@ -554,6 +571,7 @@ export class ReasoningHandler {
             await eventSource.emit(event_types.STREAM_REASONING_DONE, this.reasoning, this.getDuration(), messageId, this.state);
         }
 
+        this.#isStreaming = false;
         this.updateDom(messageId);
     }
 
@@ -567,6 +585,15 @@ export class ReasoningHandler {
     updateDom(messageId) {
         this.#checkDomElements(messageId);
 
+        const rawReasoning = this.reasoningDisplayText ?? this.reasoning ?? '';
+        const duration = this.getDuration();
+        const formattedDuration = duration ? String(duration) : '';
+        const renderKey = `${this.state}\u0000${this.type ?? ''}\u0000${formattedDuration}\u0000${rawReasoning}`;
+
+        if (this.#lastRenderedKey === renderKey && this.#lastRenderedMessageId === messageId) {
+            return;
+        }
+
         // Main CSS class to show this message includes reasoning
         this.messageDom.classList.toggle('reasoning', this.state !== ReasoningState.None);
 
@@ -575,26 +602,33 @@ export class ReasoningHandler {
         setDatasetProperty(this.messageReasoningDetailsDom, 'state', this.state);
         setDatasetProperty(this.messageReasoningDetailsDom, 'type', this.type);
 
-        // Update the reasoning message
-        const rawReasoning = this.reasoningDisplayText ?? this.reasoning;
-        const reasoning = trimSpaces(rawReasoning);
         // Keep whitespace-only saved reasoning editable without showing it as visible content.
         const hasStoredReasoning = Boolean(this.reasoningDisplayText || this.reasoning);
-        const hasReasoningContent = Boolean(String(rawReasoning ?? '').trim());
+        const hasReasoningContent = Boolean(String(rawReasoning).trim());
         setDatasetProperty(this.messageReasoningDetailsDom, 'hasContent', hasReasoningContent ? 'true' : null);
-        const displayReasoning = messageFormatting(reasoning, '', false, false, messageId, {}, true);
 
-        if (power_user.stream_fade_in) {
-            applyStreamFadeIn(this.messageReasoningContentDom, displayReasoning);
-        } else {
-            this.messageReasoningContentDom.innerHTML = displayReasoning;
+        // Skip expensive markdown formatting and DOM mutation when reasoning text has not changed
+        if (rawReasoning !== this.#lastRenderedRawReasoning || this.#lastRenderedMessageId !== messageId) {
+            const reasoning = trimSpaces(rawReasoning);
+            const displayReasoning = reasoning ? messageFormatting(reasoning, '', false, false, messageId, {}, true) : '';
+
+            // Only apply stream fade-in while actively streaming live thinking tokens
+            if (power_user.stream_fade_in && this.#isStreaming && this.state === ReasoningState.Thinking && displayReasoning) {
+                applyStreamFadeIn(this.messageReasoningContentDom, displayReasoning);
+            } else if (displayReasoning) {
+                this.messageReasoningContentDom.innerHTML = displayReasoning;
+            } else if (this.messageReasoningContentDom.firstChild !== null) {
+                this.messageReasoningContentDom.textContent = '';
+            }
+
+            this.#lastRenderedRawReasoning = rawReasoning;
         }
 
         // Update tooltip for hidden reasoning edit
-        /** @type {HTMLElement} */
-        const button = this.messageDom.querySelector('.mes_edit_add_reasoning');
-        const isHiddenLikeReasoning = this.state === ReasoningState.Hidden || (hasStoredReasoning && !hasReasoningContent);
-        button.title = isHiddenLikeReasoning ? t`Hidden reasoning - Add reasoning block` : t`Add reasoning block`;
+        if (this.#addReasoningButtonDom) {
+            const isHiddenLikeReasoning = this.state === ReasoningState.Hidden || (hasStoredReasoning && !hasReasoningContent);
+            this.#addReasoningButtonDom.title = isHiddenLikeReasoning ? t`Hidden reasoning - Add reasoning block` : t`Add reasoning block`;
+        }
 
         // Make sure that hidden reasoning headers are collapsed by default, to not show a useless edit button
         if (this.state === ReasoningState.Hidden) {
@@ -603,6 +637,9 @@ export class ReasoningHandler {
 
         // Update the reasoning duration in the UI
         this.#updateReasoningTimeUI();
+
+        this.#lastRenderedKey = renderKey;
+        this.#lastRenderedMessageId = messageId;
     }
 
     /**
@@ -614,6 +651,13 @@ export class ReasoningHandler {
         // Make sure we reset dom elements if we are checking for a different message (shouldn't happen, but be sure)
         if (this.messageDom !== null && this.messageDom.getAttribute('mesid') !== messageId.toString()) {
             this.messageDom = null;
+            this.messageReasoningDetailsDom = null;
+            this.messageReasoningContentDom = null;
+            this.messageReasoningHeaderDom = null;
+            this.#addReasoningButtonDom = null;
+            this.#lastRenderedKey = null;
+            this.#lastRenderedRawReasoning = null;
+            this.#lastRenderedMessageId = null;
         }
 
         // Cache the DOM elements once
@@ -629,6 +673,9 @@ export class ReasoningHandler {
         }
         if (this.messageReasoningHeaderDom === null) {
             this.messageReasoningHeaderDom = this.messageDom.querySelector('.mes_reasoning_header_title');
+        }
+        if (this.#addReasoningButtonDom === null) {
+            this.#addReasoningButtonDom = this.messageDom.querySelector('.mes_edit_add_reasoning');
         }
     }
 
@@ -1271,6 +1318,7 @@ function setReasoningEventHandlers() {
         textarea.classList.add('reasoning_edit_textarea');
         textarea.value = reasoning;
         $(textarea).insertBefore(reasoningBlock);
+        messageBlock.find('.mes_reasoning_details').addClass('reasoning_editing');
 
         if (!CSS.supports('field-sizing', 'content')) {
             const resetHeight = function () {
@@ -1317,6 +1365,7 @@ function setReasoningEventHandlers() {
         let newReasoning = String(textarea.val());
         newReasoning = substituteParams(newReasoning);
         textarea.remove();
+        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
         if (newReasoning === message.extra.reasoning) {
             closeReasoningDetailsWithoutContent(messageBlock);
             return;
@@ -1337,6 +1386,7 @@ function setReasoningEventHandlers() {
         const { messageBlock } = getMessageFromJquery(this);
         const textarea = messageBlock.find('.reasoning_edit_textarea');
         textarea.remove();
+        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
 
         messageBlock.find('.mes_reasoning_edit_cancel:visible').trigger('click');
 
@@ -1395,6 +1445,7 @@ function setReasoningEventHandlers() {
         updateMessageBlock(messageId, message, { rerenderMessage: !messageBlock.find('.edit_textarea').length });
         const textarea = messageBlock.find('.reasoning_edit_textarea');
         textarea.remove();
+        messageBlock.find('.mes_reasoning_details').removeClass('reasoning_editing');
         await eventSource.emit(event_types.MESSAGE_REASONING_DELETED, messageId);
     });
 

@@ -11,6 +11,24 @@ import { MacroRegistry } from './MacroRegistry.js';
 import { isFalseBoolean } from '/scripts/utils.js';
 
 /**
+ * Normalizes a variable operation result into a string.
+ * @param {any} value
+ * @returns {string}
+ */
+function normalizeMacroValue(value) {
+    return MacroEngine.normalizeMacroResult(value);
+}
+
+/**
+ * Checks if a value is falsy (empty string, 0, '0', false, 'false', null, undefined).
+ * @param {any} val
+ * @returns {boolean}
+ */
+function isFalsyMacroValue(val) {
+    return !val || isFalseBoolean(MacroEngine.normalizeMacroResult(val));
+}
+
+/**
  * @typedef {Object} MacroCall
  * @property {string} name
  * @property {string[]} args
@@ -81,6 +99,9 @@ export { instance as MacroCstWalker };
 class MacroCstWalker {
     /** @type {MacroCstWalker} */ static #instance;
     /** @type {MacroCstWalker} */ static get instance() { return MacroCstWalker.#instance ?? (MacroCstWalker.#instance = new MacroCstWalker()); }
+
+    /** @type {ReturnType<typeof SillyTavern.getContext>['variables'] | null} */
+    #variables = null;
 
     constructor() { }
 
@@ -424,7 +445,7 @@ class MacroCstWalker {
             rawArgs.push(rawArgText);
 
             // If delayArgResolution is true, use raw text; otherwise evaluate nested macros
-            const argValue = delayArgResolution ? rawArgText : this.#evaluateArgumentNode(argNode, context);
+            const argValue = delayArgResolution ? rawArgText : this.#evaluateArgumentNode(argNode, context, location, rawArgText);
             args.push(argValue);
 
             if (location) {
@@ -645,7 +666,7 @@ class MacroCstWalker {
     }
 
     /**
-     * Executes a variable operation using the SillyTavern context API.
+     * Executes a variable operation using direct variable helpers.
      *
      * @param {string} varName - The variable name.
      * @param {boolean} isGlobal - Whether this is a global ($) or local (.) variable.
@@ -654,36 +675,24 @@ class MacroCstWalker {
      * @returns {string} The result of the operation.
      */
     #executeVariableOperation(varName, isGlobal, operation, lazyValue) {
-        const ctx = SillyTavern.getContext();
-        const vars = isGlobal ? ctx.variables.global : ctx.variables.local;
-
-        /**
-        * Normalizes macro results into a string.
-        * @param {any} value
-        * @returns {string}
-        */
-        const normalize = MacroEngine.normalizeMacroResult.bind(MacroEngine);
-
-        /**
-         * Checks if a value is falsy (empty string, 0, '0', false, 'false', null, undefined).
-         * @param {any} val
-         * @returns {boolean}
-         */
-        const isFalsy = (val) => !val || isFalseBoolean(normalize(val));
+        // Cache the stateless variable helper tables once to avoid calling SillyTavern.getContext() on every operation
+        // while also avoiding a static circular import with variables.js -> slash-commands.js -> macro-system.js.
+        const variables = this.#variables ?? (this.#variables = SillyTavern.getContext().variables);
+        const vars = isGlobal ? variables.global : variables.local;
 
         switch (operation) {
             case 'get':
-                return normalize(vars.get(varName));
+                return normalizeMacroValue(vars.get(varName));
 
             case 'set':
                 vars.set(varName, lazyValue());
                 return '';
 
             case 'inc':
-                return normalize(vars.inc(varName));
+                return normalizeMacroValue(vars.inc(varName));
 
             case 'dec':
-                return normalize(vars.dec(varName));
+                return normalizeMacroValue(vars.dec(varName));
 
             case 'add':
                 vars.add(varName, lazyValue());
@@ -701,25 +710,25 @@ class MacroCstWalker {
                 // Returns default value if variable is falsy, otherwise returns variable value
                 // Value is only resolved if needed (when variable is falsy)
                 const currentValue = vars.get(varName);
-                return isFalsy(currentValue) ? normalize(lazyValue()) : normalize(currentValue);
+                return isFalsyMacroValue(currentValue) ? normalizeMacroValue(lazyValue()) : normalizeMacroValue(currentValue);
             }
 
             case 'nullishCoalescing': {
                 // Returns default value only if variable doesn't exist, otherwise returns variable value (even if falsy)
                 // Value is only resolved if needed (when variable doesn't exist)
                 const exists = vars.has(varName);
-                return exists ? normalize(vars.get(varName)) : normalize(lazyValue());
+                return exists ? normalizeMacroValue(vars.get(varName)) : normalizeMacroValue(lazyValue());
             }
 
             case 'logicalOrAssign': {
                 // If variable is falsy, set it to value and return value; otherwise return current value
                 // Value is only resolved if needed (when variable is falsy)
                 const currentValue = vars.get(varName);
-                if (isFalsy(currentValue)) {
+                if (isFalsyMacroValue(currentValue)) {
                     vars.set(varName, lazyValue());
-                    return normalize(lazyValue());
+                    return normalizeMacroValue(lazyValue());
                 }
-                return normalize(currentValue);
+                return normalizeMacroValue(currentValue);
             }
 
             case 'nullishCoalescingAssign': {
@@ -728,22 +737,22 @@ class MacroCstWalker {
                 const exists = vars.has(varName);
                 if (!exists) {
                     vars.set(varName, lazyValue());
-                    return normalize(lazyValue());
+                    return normalizeMacroValue(lazyValue());
                 }
-                return normalize(vars.get(varName));
+                return normalizeMacroValue(vars.get(varName));
             }
 
             case 'equals': {
                 // String equality comparison - value is always needed
-                const currentValue = normalize(vars.get(varName));
-                const compareValue = normalize(lazyValue());
+                const currentValue = normalizeMacroValue(vars.get(varName));
+                const compareValue = normalizeMacroValue(lazyValue());
                 return currentValue === compareValue ? 'true' : 'false';
             }
 
             case 'notEquals': {
                 // String inequality comparison - value is always needed
-                const currentValue = normalize(vars.get(varName));
-                const compareValue = normalize(lazyValue());
+                const currentValue = normalizeMacroValue(vars.get(varName));
+                const compareValue = normalizeMacroValue(lazyValue());
                 return currentValue !== compareValue ? 'true' : 'false';
             }
 
@@ -877,16 +886,29 @@ class MacroCstWalker {
      *
      * @param {CstNode} argNode - The argument CST node to evaluate.
      * @param {EvaluationContext} context - The evaluation context containing the parent document's text and environment.
+     * @param {TokenRange|null} [precomputedLocation] - Optional precomputed argument location.
+     * @param {string} [precomputedRawContent] - Optional precomputed raw argument substring.
      * @returns {string} The evaluated argument with all nested macros (including scoped ones) resolved.
      */
-    #evaluateArgumentNode(argNode, context) {
-        const location = this.#getArgumentLocation(argNode);
+    #evaluateArgumentNode(argNode, context, precomputedLocation = undefined, precomputedRawContent = undefined) {
+        const location = precomputedLocation !== undefined ? precomputedLocation : this.#getArgumentLocation(argNode);
         if (!location) {
             return '';
         }
 
         const { text, contextOffset } = context;
-        const rawContent = text.slice(location.startOffset, location.endOffset + 1);
+        const rawContent = precomputedRawContent !== undefined
+            ? precomputedRawContent
+            : text.slice(location.startOffset, location.endOffset + 1);
+
+        // Fast path: plain argument without nested macros or escaped braces
+        if (!argNode.children?.macro?.length
+            && typeof rawContent === 'string'
+            && !rawContent.includes('{{')
+            && !rawContent.includes('\\{')
+            && !rawContent.includes('\\}')) {
+            return rawContent;
+        }
 
         // Calculate the new base offset: parent's contextOffset + this argument's start position
         const newContextOffset = contextOffset + location.startOffset;
@@ -911,6 +933,14 @@ class MacroCstWalker {
         // If empty, return as-is
         if (!rawContent) {
             return '';
+        }
+
+        // Fast path: plain text without nested macros or escaped braces
+        if (typeof rawContent === 'string'
+            && !rawContent.includes('{{')
+            && !rawContent.includes('\\{')
+            && !rawContent.includes('\\}')) {
+            return rawContent;
         }
 
         // Re-evaluate the content to find all nested macros including scoped pairs

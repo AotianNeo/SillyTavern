@@ -91,12 +91,20 @@ export class FilterHelper {
     fuzzySearchCaches;
 
     /**
+     * Tracks the last search term scored into `scoreCache` for `FILTER_TYPES.SEARCH`,
+     * avoiding redundant Map allocations and `cacheScores` work across bogus folder passes.
+     * @type {string | null}
+     */
+    lastScoredSearchTerm = null;
+
+    /**
      * Creates a new FilterHelper
      * @param {Function} onDataChanged Callback to trigger when the filter data changes
      */
     constructor(onDataChanged) {
         this.onDataChanged = onDataChanged;
         this.scoreCache = new Map();
+        this.lastScoredSearchTerm = null;
         this.fuzzySearchCaches = {
             [fuzzySearchCategories.characters]: { resultMap: new Map() },
             [fuzzySearchCategories.worldInfo]: { resultMap: new Map() },
@@ -177,9 +185,16 @@ export class FilterHelper {
         }
 
         const fuzzySearchResults = fuzzySearchWorldInfo(data, term, this.fuzzySearchCaches);
-        this.cacheScores(FILTER_TYPES.WORLD_INFO_SEARCH, new Map(fuzzySearchResults.map(i => [i.item?.uid, i.score])));
+        const scoreMap = new Map();
+        const matchedItems = new Set();
+        for (let i = 0; i < fuzzySearchResults.length; i++) {
+            const result = fuzzySearchResults[i];
+            scoreMap.set(result.item?.uid, result.score);
+            matchedItems.add(result.item);
+        }
+        this.cacheScores(FILTER_TYPES.WORLD_INFO_SEARCH, scoreMap);
 
-        const filteredData = data.filter(entity => fuzzySearchResults.find(x => x.item === entity));
+        const filteredData = data.filter(entity => matchedItems.has(entity));
         return filteredData;
     }
 
@@ -196,9 +211,16 @@ export class FilterHelper {
         }
 
         const fuzzySearchResults = fuzzySearchPersonas(data, term, this.fuzzySearchCaches);
-        this.cacheScores(FILTER_TYPES.PERSONA_SEARCH, new Map(fuzzySearchResults.map(i => [i.item.key, i.score])));
+        const scoreMap = new Map();
+        const matchedKeys = new Set();
+        for (let i = 0; i < fuzzySearchResults.length; i++) {
+            const result = fuzzySearchResults[i];
+            scoreMap.set(result.item.key, result.score);
+            matchedKeys.add(result.item.key);
+        }
+        this.cacheScores(FILTER_TYPES.PERSONA_SEARCH, scoreMap);
 
-        const filteredData = data.filter(name => fuzzySearchResults.find(x => x.item.key === name));
+        const filteredData = data.filter(name => matchedKeys.has(name));
         return filteredData;
     }
 
@@ -322,29 +344,26 @@ export class FilterHelper {
 
         const searchValue = this.filterData[FILTER_TYPES.SEARCH];
 
-        // Save fuzzy search results and scores if enabled
-        if (power_user.fuzzy_search) {
+        // Save fuzzy search results and scores if enabled (skip redundant recomputation for the same term)
+        if (power_user.fuzzy_search && (this.lastScoredSearchTerm !== searchValue || !this.scoreCache.has(FILTER_TYPES.SEARCH))) {
             const fuzzySearchCharactersResults = fuzzySearchCharacters(searchValue, this.fuzzySearchCaches);
             const fuzzySearchGroupsResults = fuzzySearchGroups(searchValue, this.fuzzySearchCaches);
             const fuzzySearchTagsResult = fuzzySearchTags(searchValue, this.fuzzySearchCaches);
             this.cacheScores(FILTER_TYPES.SEARCH, new Map(fuzzySearchCharactersResults.map(i => [`character.${i.refIndex}`, i.score])));
             this.cacheScores(FILTER_TYPES.SEARCH, new Map(fuzzySearchGroupsResults.map(i => [`group.${i.item.id}`, i.score])));
             this.cacheScores(FILTER_TYPES.SEARCH, new Map(fuzzySearchTagsResult.map(i => [`tag.${i.item.id}`, i.score])));
+            this.lastScoredSearchTerm = searchValue;
         }
 
-        const _this = this;
-        function getIsValidSearch(entity) {
-            if (power_user.fuzzy_search) {
-                // We can filter easily by checking if we have saved a score
-                const score = _this.getScore(FILTER_TYPES.SEARCH, `${entity.type}.${entity.id}`);
-                return score !== undefined;
-            } else {
-                // Compare insensitive and without accents
-                return includesIgnoreCaseAndAccents(entity.item?.name, searchValue);
+        const isFuzzy = Boolean(power_user.fuzzy_search);
+        const searchScores = isFuzzy ? this.scoreCache.get(FILTER_TYPES.SEARCH) : null;
+        return data.filter((entity) => {
+            if (isFuzzy) {
+                return searchScores?.get(`${entity.type}.${entity.id}`) !== undefined;
             }
-        }
-
-        return data.filter(entity => getIsValidSearch(entity));
+            // Compare insensitive and without accents
+            return includesIgnoreCaseAndAccents(entity.item?.name, searchValue);
+        });
     }
 
     /**
@@ -444,8 +463,12 @@ export class FilterHelper {
     clearScoreCache(type) {
         if (type) {
             this.scoreCache.set(type, new Map());
+            if (type === FILTER_TYPES.SEARCH) {
+                this.lastScoredSearchTerm = null;
+            }
         } else {
             this.scoreCache = new Map();
+            this.lastScoredSearchTerm = null;
         }
     }
 
@@ -456,5 +479,6 @@ export class FilterHelper {
         for (const cache of Object.values(this.fuzzySearchCaches)) {
             cache.resultMap.clear();
         }
+        this.lastScoredSearchTerm = null;
     }
 }

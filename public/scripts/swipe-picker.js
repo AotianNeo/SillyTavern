@@ -11,25 +11,22 @@ import { chat, deleteSwipe, ensureSwipes, isMessageSwipeable, isSwipingAllowed, 
 /**
  * Returns whether a swipe picker can be opened for the message.
  * Unlike message swiping, this supports historical AI messages for inspection and branching.
+ * Read-only on the hot path — does not mutate or clone message swipe structures.
  * @param {number} messageId
+ * @param {ChatMessage} [message=undefined] Optional message object to avoid chat lookup
  * @returns {boolean}
  */
-export function canOpenSwipePickerForMessage(messageId) {
-    const message = chat[messageId];
+export function canOpenSwipePickerForMessage(messageId, message = undefined) {
+    message ??= chat[messageId];
 
-    if (!message) {
+    if (!message || !Array.isArray(message.swipes) || message.swipes.length <= 1) {
         return false;
     }
 
-    if (ensureSwipes(message)) {
-        syncMesToSwipe(messageId);
-    }
-
     return Boolean(
-        message?.swipes?.length > 1 &&
-        !message?.is_user &&
-        !(message?.extra?.isSmallSys) &&
-        !(message?.extra?.swipeable === false),
+        !message.is_user &&
+        !(message.extra?.isSmallSys) &&
+        !(message.extra?.swipeable === false),
     );
 }
 
@@ -37,11 +34,12 @@ export function canOpenSwipePickerForMessage(messageId) {
  * Returns whether the picker can actively jump to a different swipe.
  * Historical AI messages can open the picker, but only the currently swipeable message may jump.
  * @param {number} messageId
+ * @param {ChatMessage} [message=undefined] Optional message object
  * @returns {boolean}
  */
-export function canJumpToSwipeForMessage(messageId) {
-    const message = chat[messageId];
-    return canOpenSwipePickerForMessage(messageId) && isSwipingAllowed() && isMessageSwipeable(messageId, message);
+export function canJumpToSwipeForMessage(messageId, message = undefined) {
+    message ??= chat[messageId];
+    return canOpenSwipePickerForMessage(messageId, message) && isSwipingAllowed() && isMessageSwipeable(messageId, message);
 }
 
 /**
@@ -52,12 +50,16 @@ export function canJumpToSwipeForMessage(messageId) {
 async function openSwipePicker(messageId) {
     const message = chat[messageId];
 
-    if (!canOpenSwipePickerForMessage(messageId)) {
+    if (message && ensureSwipes(message)) {
+        syncMesToSwipe(messageId);
+    }
+
+    if (!canOpenSwipePickerForMessage(messageId, message)) {
         toastr.info(t`This message has no alternate swipes yet.`, t`Jump to Swipe`);
         return;
     }
 
-    const canJumpToSwipe = canJumpToSwipeForMessage(messageId);
+    const canJumpToSwipe = canJumpToSwipeForMessage(messageId, message);
     let selectedSwipeId = clamp(Number(message.swipe_id ?? 0), 0, message.swipes.length - 1);
     const swipeIdInputId = `swipe_picker_id_${messageId}`;
     const wrapper = document.createElement('div');

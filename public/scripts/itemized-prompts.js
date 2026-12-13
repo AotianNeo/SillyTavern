@@ -15,6 +15,88 @@ let priorPromptArrayItemForRawPromptDisplay;
 const promptStorage = localforage.createInstance({ name: 'SillyTavern_Prompts' });
 export let itemizedPrompts = [];
 
+/** @type {Set<number>} O(1) lookup set of message IDs present in `itemizedPrompts` */
+const itemizedPromptIds = new Set();
+/** @type {any[]|null} */
+let syncedPromptsRef = null;
+let syncedPromptsLength = -1;
+
+/**
+ * Rebuilds the O(1) lookup set of itemized prompt message IDs from `itemizedPrompts`.
+ */
+export function syncItemizedPromptIds() {
+    itemizedPromptIds.clear();
+    if (!Array.isArray(itemizedPrompts)) {
+        syncedPromptsRef = null;
+        syncedPromptsLength = 0;
+        return;
+    }
+    for (let i = 0; i < itemizedPrompts.length; i++) {
+        const mesId = Number(itemizedPrompts[i]?.mesId);
+        if (!Number.isNaN(mesId)) {
+            itemizedPromptIds.add(mesId);
+        }
+    }
+    syncedPromptsRef = itemizedPrompts;
+    syncedPromptsLength = itemizedPrompts.length;
+}
+
+/**
+ * Adds or updates an itemized prompt entry and keeps the O(1) ID lookup set in sync.
+ * @param {object} entry Itemized prompt entry
+ */
+export function setItemizedPrompt(entry) {
+    if (!Array.isArray(itemizedPrompts)) {
+        itemizedPrompts = [];
+    }
+    const existingIndex = itemizedPrompts.findIndex((item) => item.mesId === entry.mesId);
+    if (existingIndex !== -1) {
+        itemizedPrompts[existingIndex] = entry;
+    } else {
+        itemizedPrompts.push(entry);
+    }
+    const mesId = Number(entry?.mesId);
+    if (!Number.isNaN(mesId)) {
+        itemizedPromptIds.add(mesId);
+    }
+    syncedPromptsRef = itemizedPrompts;
+    syncedPromptsLength = itemizedPrompts.length;
+}
+
+/**
+ * Resets in-memory itemized prompts without clearing IndexedDB storage.
+ */
+export function resetItemizedPrompts() {
+    if (Array.isArray(itemizedPrompts)) {
+        itemizedPrompts.length = 0;
+    } else {
+        itemizedPrompts = [];
+    }
+    itemizedPromptIds.clear();
+    syncedPromptsRef = itemizedPrompts;
+    syncedPromptsLength = 0;
+}
+
+/**
+ * Checks in O(1) time whether an itemized prompt exists for the given message ID.
+ * @param {number|string} mesId Message ID
+ * @returns {boolean} True if an itemized prompt exists for this message ID
+ */
+export function hasItemizedPrompt(mesId) {
+    if (!Array.isArray(itemizedPrompts) || itemizedPrompts.length === 0) {
+        if (itemizedPromptIds.size > 0) {
+            itemizedPromptIds.clear();
+        }
+        syncedPromptsRef = itemizedPrompts;
+        syncedPromptsLength = 0;
+        return false;
+    }
+    if (syncedPromptsRef !== itemizedPrompts || syncedPromptsLength !== itemizedPrompts.length) {
+        syncItemizedPromptIds();
+    }
+    return itemizedPromptIds.has(Number(mesId));
+}
+
 /**
  * Gets the itemized prompts for a chat.
  * @param {string} chatId Chat ID to load
@@ -23,6 +105,7 @@ export async function loadItemizedPrompts(chatId) {
     try {
         if (!chatId) {
             itemizedPrompts = [];
+            syncItemizedPromptIds();
             return;
         }
 
@@ -32,10 +115,12 @@ export async function loadItemizedPrompts(chatId) {
             itemizedPrompts = [];
         }
 
+        syncItemizedPromptIds();
         await eventSource.emit(event_types.ITEMIZED_PROMPTS_LOADED, { chatId: chatId });
     } catch {
         console.log('Error loading itemized prompts for chat', chatId);
         itemizedPrompts = [];
+        syncItemizedPromptIds();
     }
 }
 
@@ -65,6 +150,7 @@ export async function saveItemizedPrompts(chatId) {
 export async function replaceItemizedPromptText(mesId, promptText) {
     if (!Array.isArray(itemizedPrompts)) {
         itemizedPrompts = [];
+        syncItemizedPromptIds();
     }
 
     const itemizedPrompt = itemizedPrompts.find(x => x.mesId === mesId);
@@ -100,6 +186,7 @@ export async function clearItemizedPrompts() {
     try {
         await promptStorage.clear();
         itemizedPrompts = [];
+        syncItemizedPromptIds();
         await eventSource.emit(event_types.ITEMIZED_PROMPTS_DELETED, { all: true });
     } catch {
         console.log('Error clearing itemized prompts');
@@ -379,6 +466,7 @@ export function swapItemizedPrompts(sourceMessageId, targetMessageId) {
     });
 
     itemizedPrompts.sort((a, b) => a.mesId - b.mesId);
+    syncItemizedPromptIds();
 }
 
 /**
@@ -396,4 +484,5 @@ export function deleteItemizedPromptForMessage(messageId) {
     for (const prompt of itemizedPrompts.filter(x => x.mesId > messageId)) {
         prompt.mesId -= 1;
     }
+    syncItemizedPromptIds();
 }

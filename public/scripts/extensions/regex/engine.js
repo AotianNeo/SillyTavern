@@ -1,5 +1,6 @@
 import { characters, saveSettingsDebounced, substituteParams, substituteParamsExtended, this_chid } from '../../../script.js';
 import { extension_settings, writeExtensionField } from '../../extensions.js';
+import { MacroEngine } from '../../macros/engine/MacroEngine.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { regexFromString } from '../../utils.js';
 import { lodash } from '../../../lib.js';
@@ -30,9 +31,27 @@ export const SCRIPT_TYPE_UNKNOWN = -1;
  */
 
 /**
+ * Fixed execution order matching Object.values(SCRIPT_TYPES): GLOBAL (0) -> PRESET (2) -> SCOPED (1).
+ * @type {ReadonlyArray<SCRIPT_TYPES>}
+ */
+const ORDERED_SCRIPT_TYPES = Object.freeze([
+    SCRIPT_TYPES.GLOBAL,
+    SCRIPT_TYPES.PRESET,
+    SCRIPT_TYPES.SCOPED,
+]);
+
+/**
  * @type {Readonly<GetRegexScriptsOptions>}
  */
 const DEFAULT_GET_REGEX_SCRIPTS_OPTIONS = Object.freeze({ allowedOnly: false });
+
+/**
+ * @type {Readonly<GetRegexScriptsOptions>}
+ */
+const ALLOWED_ONLY_GET_REGEX_SCRIPTS_OPTIONS = Object.freeze({ allowedOnly: true });
+
+const MATCH_MACRO_RE = /{{match}}/gi;
+const GROUP_REF_RE = /\$(\d+)|\$<([^>]+)>/g;
 
 /**
  * Manages the compiled regex cache with LRU eviction.
@@ -41,7 +60,7 @@ export class RegexProvider {
     /** @type {Map<string, RegExp>} */
     #cache = new Map();
     /** @type {number} */
-    #maxSize = 1000;
+    #maxSize = 1024;
 
     static instance = new RegexProvider();
 
@@ -51,20 +70,16 @@ export class RegexProvider {
      * @returns {RegExp?} Compiled regex or null if invalid
      */
     get(regexString) {
-        const isCached = this.#cache.has(regexString);
-        const regex = isCached
-            ? this.#cache.get(regexString)
-            : regexFromString(regexString);
-
-        if (!regex) {
-            return null;
-        }
-
-        if (isCached) {
+        let regex = this.#cache.get(regexString);
+        if (regex !== undefined) {
             // LRU: Move to end by re-inserting
             this.#cache.delete(regexString);
             this.#cache.set(regexString, regex);
         } else {
+            regex = regexFromString(regexString);
+            if (!regex) {
+                return null;
+            }
             // Evict oldest if at capacity
             if (this.#cache.size >= this.#maxSize) {
                 const firstKey = this.#cache.keys().next().value;
@@ -96,7 +111,15 @@ export class RegexProvider {
  * @returns {RegexScript[]} An array of regex scripts, where each script is an object containing the necessary information.
  */
 export function getRegexScripts(options = DEFAULT_GET_REGEX_SCRIPTS_OPTIONS) {
-    return [...Object.values(SCRIPT_TYPES).flatMap(type => getScriptsByType(type, options))];
+    /** @type {RegexScript[]} */
+    const result = [];
+    for (let i = 0; i < ORDERED_SCRIPT_TYPES.length; i++) {
+        const scripts = getScriptsByType(ORDERED_SCRIPT_TYPES[i], options);
+        for (let j = 0; j < scripts.length; j++) {
+            result.push(scripts[j]);
+        }
+    }
+    return result;
 }
 
 /**
@@ -119,11 +142,23 @@ export function getScriptsByType(scriptType, { allowedOnly } = DEFAULT_GET_REGEX
             return Array.isArray(scopedScripts) ? scopedScripts : [];
         }
         case SCRIPT_TYPES.PRESET: {
-            if (allowedOnly && !extension_settings?.preset_allowed_regex?.[getCurrentPresetAPI()]?.includes(getCurrentPresetName())) {
+            const presetManager = getPresetManager();
+            if (!presetManager) {
                 return [];
             }
-            const presetManager = getPresetManager();
-            const presetScripts = presetManager?.readPresetExtensionField({ path: 'regex_scripts' });
+            if (allowedOnly) {
+                const allowedPresets = extension_settings?.preset_allowed_regex?.[presetManager.apiId];
+                if (!Array.isArray(allowedPresets) || allowedPresets.length === 0) {
+                    return [];
+                }
+                const presetName = presetManager.getSelectedPresetName();
+                if (!allowedPresets.includes(presetName)) {
+                    return [];
+                }
+                const presetScripts = presetManager.readPresetExtensionField({ name: presetName, path: 'regex_scripts', selectedName: presetName });
+                return Array.isArray(presetScripts) ? presetScripts : [];
+            }
+            const presetScripts = presetManager.readPresetExtensionField({ path: 'regex_scripts' });
             return Array.isArray(presetScripts) ? presetScripts : [];
         }
         default:
@@ -343,39 +378,46 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
         return finalString;
     }
 
-    const allRegex = getRegexScripts({ allowedOnly: true });
-    allRegex.forEach((script) => {
-        if (
-            // Script applies to Markdown and input is Markdown
-            (script.markdownOnly && isMarkdown) ||
-            // Script applies to Generate and input is Generate
-            (script.promptOnly && isPrompt) ||
-            // Script applies to all cases when neither "only"s are true, but there's no need to do it when `isMarkdown`, the as source (chat history) should already be changed beforehand
-            (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)
-        ) {
-            if (isEdit && !script.runOnEdit) {
-                console.debug(`getRegexedString: Skipping script ${script.scriptName} because it does not run on edit`);
-                return;
+    for (let t = 0; t < ORDERED_SCRIPT_TYPES.length; t++) {
+        const scripts = getScriptsByType(ORDERED_SCRIPT_TYPES[t], ALLOWED_ONLY_GET_REGEX_SCRIPTS_OPTIONS);
+        for (let i = 0; i < scripts.length; i++) {
+            const script = scripts[i];
+            if (!script || script.disabled || !script.findRegex) {
+                continue;
             }
 
-            // Check if the depth is within the min/max depth
-            if (typeof depth === 'number') {
-                if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {
-                    console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is less than minDepth ${script.minDepth}`);
-                    return;
+            if (
+                // Script applies to Markdown and input is Markdown
+                (script.markdownOnly && isMarkdown) ||
+                // Script applies to Generate and input is Generate
+                (script.promptOnly && isPrompt) ||
+                // Script applies to all cases when neither "only"s are true, but there's no need to do it when `isMarkdown`, the as source (chat history) should already be changed beforehand
+                (!script.markdownOnly && !script.promptOnly && !isMarkdown && !isPrompt)
+            ) {
+                if (isEdit && !script.runOnEdit) {
+                    continue;
                 }
 
-                if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {
-                    console.debug(`getRegexedString: Skipping script ${script.scriptName} because depth ${depth} is greater than maxDepth ${script.maxDepth}`);
-                    return;
-                }
-            }
+                // Check if the depth is within the min/max depth
+                if (typeof depth === 'number') {
+                    if (!isNaN(script.minDepth) && script.minDepth !== null && script.minDepth >= -1 && depth < script.minDepth) {
+                        continue;
+                    }
 
-            if (script.placement.includes(placement)) {
-                finalString = runRegexScript(script, finalString, { characterOverride });
+                    if (!isNaN(script.maxDepth) && script.maxDepth !== null && script.maxDepth >= 0 && depth > script.maxDepth) {
+                        continue;
+                    }
+                }
+
+                if (script.placement.includes(placement)) {
+                    finalString = runRegexScript(script, finalString, { characterOverride });
+                    if (!finalString) {
+                        return finalString;
+                    }
+                }
             }
         }
-    });
+    }
 
     return finalString;
 }
@@ -390,24 +432,27 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
  */
 export function runRegexScript(regexScript, rawString, { characterOverride } = {}) {
     let newString = rawString;
-    if (!regexScript || !!(regexScript.disabled) || !regexScript?.findRegex || !rawString) {
+    if (!regexScript || !!(regexScript.disabled) || !regexScript.findRegex || !rawString) {
         return newString;
     }
 
-    const getRegexString = () => {
-        switch (Number(regexScript.substituteRegex)) {
-            case substitute_find_regex.NONE:
-                return regexScript.findRegex;
-            case substitute_find_regex.RAW:
-                return substituteParamsExtended(regexScript.findRegex);
-            case substitute_find_regex.ESCAPED:
-                return substituteParamsExtended(regexScript.findRegex, {}, sanitizeRegexMacro);
-            default:
-                console.warn(`runRegexScript: Unknown substituteRegex value ${regexScript.substituteRegex}. Using raw regex.`);
-                return regexScript.findRegex;
-        }
-    };
-    const regexString = getRegexString();
+    let regexString;
+    switch (Number(regexScript.substituteRegex)) {
+        case substitute_find_regex.NONE:
+            regexString = regexScript.findRegex;
+            break;
+        case substitute_find_regex.RAW:
+            regexString = substituteParamsExtended(regexScript.findRegex);
+            break;
+        case substitute_find_regex.ESCAPED:
+            regexString = substituteParamsExtended(regexScript.findRegex, {}, sanitizeRegexMacro);
+            break;
+        default:
+            console.warn(`runRegexScript: Unknown substituteRegex value ${regexScript.substituteRegex}. Using raw regex.`);
+            regexString = regexScript.findRegex;
+            break;
+    }
+
     const findRegex = RegexProvider.instance.get(regexString);
 
     // The user skill issued. Return with nothing.
@@ -415,33 +460,59 @@ export function runRegexScript(regexScript, rawString, { characterOverride } = {
         return newString;
     }
 
+    findRegex.lastIndex = 0;
+
+    const rawReplaceString = typeof regexScript.replaceString === 'string' ? regexScript.replaceString : '';
+    const replaceString = rawReplaceString.includes('{{')
+        ? rawReplaceString.replace(MATCH_MACRO_RE, '$0')
+        : rawReplaceString;
+    const hasGroupRefs = replaceString.includes('$');
+
+    // Fast path when replaceString contains no capture group references ($0, $1, $<name>)
+    if (!hasGroupRefs) {
+        if (replaceString === '' || MacroEngine.canBypass(replaceString)) {
+            return rawString.replace(findRegex, replaceString);
+        }
+        return rawString.replace(findRegex, () => substituteParams(replaceString));
+    }
+
+    const trimStrings = regexScript.trimStrings;
+    const hasTrimStrings = Array.isArray(trimStrings) && trimStrings.length > 0;
+    const trimStringsNeedSub = hasTrimStrings && trimStrings.some(
+        s => typeof s !== 'string' || s.includes('{{') || s.includes('<') || !MacroEngine.canBypass(s),
+    );
+
     // Run replacement. Currently does not support the Overlay strategy
-    newString = rawString.replace(findRegex, function (match) {
-        const args = [...arguments];
-        const replaceString = regexScript.replaceString.replace(/{{match}}/gi, '$0');
-        const replaceWithGroups = replaceString.replaceAll(/\$(\d+)|\$<([^>]+)>/g, (_, num, groupName) => {
+    newString = rawString.replace(findRegex, function () {
+        const args = arguments;
+        const replaceWithGroups = replaceString.replaceAll(GROUP_REF_RE, (_, num, groupName) => {
+            let groupMatch;
             if (num) {
                 // Handle numbered capture groups ($1, $2, etc.)
-                match = args[Number(num)];
+                groupMatch = args[Number(num)];
             } else if (groupName) {
                 // Handle named capture groups ($<name>)
                 const groups = args[args.length - 1];
-                match = groups && typeof groups === 'object' && groups[groupName];
+                groupMatch = groups && typeof groups === 'object' && groups[groupName];
             }
 
             // No match found - return the empty string
-            if (!match) {
+            if (!groupMatch) {
                 return '';
             }
 
             // Remove trim strings from the match
-            const filteredMatch = filterString(match, regexScript.trimStrings, { characterOverride });
+            if (!hasTrimStrings) {
+                return groupMatch;
+            }
 
-            return filteredMatch;
+            return filterString(groupMatch, trimStrings, { characterOverride }, trimStringsNeedSub);
         });
 
         // Substitute at the end
-        return substituteParams(replaceWithGroups);
+        return MacroEngine.canBypass(replaceWithGroups)
+            ? replaceWithGroups
+            : substituteParams(replaceWithGroups);
     });
 
     return newString;
@@ -452,14 +523,20 @@ export function runRegexScript(regexScript, rawString, { characterOverride } = {
  * @param {string} rawString The raw string to filter
  * @param {string[]} trimStrings The strings to trim
  * @param {RegexScriptParams} params The parameters to use for the regex filter
+ * @param {boolean} [needsSubstitution=true] Whether trim strings require macro substitution
  * @returns {string} The filtered string
  */
-function filterString(rawString, trimStrings, { characterOverride } = {}) {
+function filterString(rawString, trimStrings, { characterOverride } = {}, needsSubstitution = true) {
     let finalString = rawString;
-    trimStrings.forEach((trimString) => {
-        const subTrimString = substituteParams(trimString, { name2Override: characterOverride });
-        finalString = finalString.replaceAll(subTrimString, '');
-    });
+    for (let i = 0; i < trimStrings.length; i++) {
+        const trimString = trimStrings[i];
+        const subTrimString = needsSubstitution
+            ? substituteParams(trimString, { name2Override: characterOverride })
+            : trimString;
+        if (subTrimString) {
+            finalString = finalString.replaceAll(subTrimString, '');
+        }
+    }
 
     return finalString;
 }

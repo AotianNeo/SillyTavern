@@ -530,6 +530,14 @@ export async function appendFileContent(message, messageText) {
     return messageText;
 }
 
+const STYLE_TAG_REGEX = /<style>(.+?)<\/style>/gims;
+const STYLE_DECODE_REGEX = /<custom-style>(.+?)<\/custom-style>/gms;
+const PSEUDO_CLASS_REGEX = /:(has|not|where|is|matches|any)\(([^)]+)\)/g;
+const WHITESPACE_SPLIT_REGEX = /\s+/;
+const CLASS_SELECTOR_REGEX = /\.([\w-]+)/g;
+const BR_TAG_REGEX = /<br\/>/g;
+const CLOSE_TAG_REGEX = /<\//g;
+
 /**
  * Replaces style tags in the message text with custom tags with encoded content.
  * @param {string} text
@@ -537,8 +545,10 @@ export async function appendFileContent(message, messageText) {
  * @copyright https://github.com/kwaroran/risuAI
  */
 export function encodeStyleTags(text) {
-    const styleRegex = /<style>(.+?)<\/style>/gims;
-    return text.replaceAll(styleRegex, (_, match) => {
+    if (!text || (!text.includes('<style') && !text.includes('<STYLE') && !text.includes('<Style'))) {
+        return text;
+    }
+    return text.replaceAll(STYLE_TAG_REGEX, (_, match) => {
         return `<custom-style>${encodeURIComponent(match)}</custom-style>`;
     });
 }
@@ -631,6 +641,82 @@ export function hasExternalCssReference(value) {
 }
 
 /**
+ * Sanitizes a simple CSS selector by prefixing class names with `custom-`.
+ * @param {string} selector CSS selector
+ * @returns {string} Sanitized selector
+ */
+function sanitizeSimpleSelector(selector) {
+    // Split by spaces but preserve complex selectors
+    return selector.split(WHITESPACE_SPLIT_REGEX).map((part) => {
+        // Handle class selectors, but preserve pseudo-classes and other complex parts
+        return part.replace(CLASS_SELECTOR_REGEX, (match, className) => {
+            // Don't modify if it's already prefixed with 'custom-'
+            if (className.startsWith('custom-')) {
+                return match;
+            }
+            return `.custom-${className}`;
+        });
+    }).join(' ');
+}
+
+/**
+ * Sanitizes a CSS selector including nested pseudo-class selectors.
+ * @param {string} selector CSS selector
+ * @returns {string} Sanitized selector
+ */
+function sanitizeSelector(selector) {
+    // First, sanitize any nested selectors within pseudo-classes
+    selector = selector.replace(PSEUDO_CLASS_REGEX, (match, pseudoClass, content) => {
+        // Recursively sanitize the content within the pseudo-class
+        const sanitizedContent = sanitizeSimpleSelector(content);
+        return `:${pseudoClass}(${sanitizedContent})`;
+    });
+
+    // Then sanitize the main selector parts
+    return sanitizeSimpleSelector(selector);
+}
+
+/**
+ * Sanitizes a single CSS AST rule node.
+ * @param {object} rule CSS AST rule
+ * @param {string} prefix Selector prefix
+ * @param {boolean} mediaAllowed Whether external media URLs are allowed
+ */
+function sanitizeCssRule(rule, prefix, mediaAllowed) {
+    if (Array.isArray(rule.selectors)) {
+        for (let i = 0; i < rule.selectors.length; i++) {
+            const selector = rule.selectors[i];
+            if (selector) {
+                rule.selectors[i] = prefix + sanitizeSelector(selector);
+            }
+        }
+    }
+    if (!mediaAllowed && Array.isArray(rule.declarations) && rule.declarations.length > 0) {
+        rule.declarations = rule.declarations.filter(declaration => !hasExternalCssReference(declaration.value));
+    }
+}
+
+/**
+ * Recursively sanitizes a CSS AST rule set.
+ * @param {object} ruleSet CSS AST stylesheet or rule set
+ * @param {string} prefix Selector prefix
+ * @param {boolean} mediaAllowed Whether external media URLs are allowed
+ */
+function sanitizeCssRuleSet(ruleSet, prefix, mediaAllowed) {
+    if (Array.isArray(ruleSet.selectors) || Array.isArray(ruleSet.declarations)) {
+        sanitizeCssRule(ruleSet, prefix, mediaAllowed);
+    }
+
+    if (Array.isArray(ruleSet.rules)) {
+        ruleSet.rules = ruleSet.rules.filter(rule => rule.type !== 'import');
+
+        for (const mediaRule of ruleSet.rules) {
+            sanitizeCssRuleSet(mediaRule, prefix, mediaAllowed);
+        }
+    }
+}
+
+/**
  * Sanitizes custom style tags in the message text to prevent DOM pollution.
  * @param {string} text Message text
  * @param {object} options Options object
@@ -639,77 +725,22 @@ export function hasExternalCssReference(value) {
  * @copyright https://github.com/kwaroran/risuAI
  */
 export function decodeStyleTags(text, { prefix } = { prefix: '.mes_text ' }) {
-    const styleDecodeRegex = /<custom-style>(.+?)<\/custom-style>/gms;
+    if (!text || !text.includes('<custom-style>')) {
+        return text;
+    }
+
     const mediaAllowed = isExternalMediaAllowed();
 
-    function sanitizeRule(rule) {
-        if (Array.isArray(rule.selectors)) {
-            for (let i = 0; i < rule.selectors.length; i++) {
-                const selector = rule.selectors[i];
-                if (selector) {
-                    rule.selectors[i] = prefix + sanitizeSelector(selector);
-                }
-            }
-        }
-        if (!mediaAllowed && Array.isArray(rule.declarations) && rule.declarations.length > 0) {
-            rule.declarations = rule.declarations.filter(declaration => !hasExternalCssReference(declaration.value));
-        }
-    }
-
-    function sanitizeSelector(selector) {
-        // Handle pseudo-classes that can contain nested selectors
-        const pseudoClasses = ['has', 'not', 'where', 'is', 'matches', 'any'];
-        const pseudoRegex = new RegExp(`:(${pseudoClasses.join('|')})\\(([^)]+)\\)`, 'g');
-
-        // First, sanitize any nested selectors within pseudo-classes
-        selector = selector.replace(pseudoRegex, (match, pseudoClass, content) => {
-            // Recursively sanitize the content within the pseudo-class
-            const sanitizedContent = sanitizeSimpleSelector(content);
-            return `:${pseudoClass}(${sanitizedContent})`;
-        });
-
-        // Then sanitize the main selector parts
-        return sanitizeSimpleSelector(selector);
-    }
-
-    function sanitizeSimpleSelector(selector) {
-        // Split by spaces but preserve complex selectors
-        return selector.split(/\s+/).map((part) => {
-            // Handle class selectors, but preserve pseudo-classes and other complex parts
-            return part.replace(/\.([\w-]+)/g, (match, className) => {
-                // Don't modify if it's already prefixed with 'custom-'
-                if (className.startsWith('custom-')) {
-                    return match;
-                }
-                return `.custom-${className}`;
-            });
-        }).join(' ');
-    }
-
-    function sanitizeRuleSet(ruleSet) {
-        if (Array.isArray(ruleSet.selectors) || Array.isArray(ruleSet.declarations)) {
-            sanitizeRule(ruleSet);
-        }
-
-        if (Array.isArray(ruleSet.rules)) {
-            ruleSet.rules = ruleSet.rules.filter(rule => rule.type !== 'import');
-
-            for (const mediaRule of ruleSet.rules) {
-                sanitizeRuleSet(mediaRule);
-            }
-        }
-    }
-
-    return text.replaceAll(styleDecodeRegex, (_, style) => {
+    return text.replaceAll(STYLE_DECODE_REGEX, (_, style) => {
         try {
-            let styleCleaned = decodeURIComponent(style).replaceAll(/<br\/>/g, '');
+            let styleCleaned = decodeURIComponent(style).replaceAll(BR_TAG_REGEX, '');
             const ast = css.parse(styleCleaned);
             const sheet = ast?.stylesheet;
             if (sheet) {
-                sanitizeRuleSet(ast.stylesheet);
+                sanitizeCssRuleSet(ast.stylesheet, prefix, mediaAllowed);
             }
             // The CSS is placed into HTML as text, so it must not be able to end the style element
-            const styleText = css.stringify(ast).replace(/<\//g, '<\\/');
+            const styleText = css.stringify(ast).replace(CLOSE_TAG_REGEX, '<\\/');
             return `<style>${styleText}</style>`;
         } catch (error) {
             return `CSS ERROR: ${error}`;

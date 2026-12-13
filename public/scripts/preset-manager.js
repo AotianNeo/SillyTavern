@@ -88,7 +88,7 @@ export function getPresetManager(apiId = '') {
         apiId = main_api == 'koboldhorde' ? 'kobold' : main_api;
     }
 
-    if (!Object.keys(presetManagers).includes(apiId)) {
+    if (!Object.hasOwn(presetManagers, apiId)) {
         return null;
     }
 
@@ -401,6 +401,12 @@ class PresetManager {
      * @returns {string} Selected preset name
      */
     getSelectedPresetName() {
+        const selectEl = typeof this.select === 'string'
+            ? document.querySelector(this.select)
+            : (this.select instanceof HTMLSelectElement ? this.select : (this.select?.[0] ?? $(this.select)[0]));
+        if (selectEl instanceof HTMLSelectElement) {
+            return selectEl.options[selectEl.selectedIndex]?.text ?? '';
+        }
         return $(this.select).find('option:selected').text();
     }
 
@@ -848,15 +854,29 @@ class PresetManager {
      * @param {object} options
      * @param {string} [options.name] Name of the preset. If not provided, uses the currently selected preset name.
      * @param {string} options.path Path to the preset extension field, e.g. 'myextension.data'. If empty, reads the entire extensions object.
+     * @param {string} [options.selectedName] Optional pre-fetched selected preset name to avoid redundant DOM lookups.
      * @return {any} The value of the preset extension field, or null if not found.
      */
-    readPresetExtensionField({ name, path }) {
+    readPresetExtensionField({ name, path, selectedName = undefined }) {
         const { settings } = this.getPresetList();
-        const selectedName = this.getSelectedPresetName();
-        const presetName = name || selectedName;
+
+        // When no explicit name is given, read directly from the active preset settings if available.
+        if (!name && settings) {
+            if (!settings.extensions && path) {
+                return null;
+            }
+            const settingsExtensions = ensurePlainObject(settings.extensions || {});
+            return path ? lodash.get(settingsExtensions, path, null) : settingsExtensions;
+        }
+
+        const currentSelectedName = selectedName ?? this.getSelectedPresetName();
+        const presetName = name || currentSelectedName;
 
         // Read from settings if the selected preset is the same as the provided name
-        if (settings && selectedName === presetName) {
+        if (settings && currentSelectedName === presetName) {
+            if (!settings.extensions && path) {
+                return null;
+            }
             const settingsExtensions = ensurePlainObject(settings.extensions || {});
             return path ? lodash.get(settingsExtensions, path, null) : settingsExtensions;
         }

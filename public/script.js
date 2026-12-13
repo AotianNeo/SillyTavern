@@ -275,7 +275,7 @@ import { extractReasoningFromData, extractReasoningSignatureFromData, initReason
 import { accountStorage } from './scripts/util/AccountStorage.js';
 import { initWelcomeScreen, openPermanentAssistantChat, openPermanentAssistantCard, getPermanentAssistantAvatar } from './scripts/welcome-screen.js';
 import { initDataMaid } from './scripts/data-maid.js';
-import { clearItemizedPrompts, deleteItemizedPromptForMessage, deleteItemizedPrompts, findItemizedPromptSet, initItemizedPrompts, itemizedParams, itemizedPrompts, loadItemizedPrompts, promptItemize, replaceItemizedPromptText, saveItemizedPrompts, swapItemizedPrompts } from './scripts/itemized-prompts.js';
+import { clearItemizedPrompts, deleteItemizedPromptForMessage, deleteItemizedPrompts, findItemizedPromptSet, hasItemizedPrompt, initItemizedPrompts, itemizedParams, itemizedPrompts, loadItemizedPrompts, promptItemize, replaceItemizedPromptText, resetItemizedPrompts, saveItemizedPrompts, setItemizedPrompt, swapItemizedPrompts } from './scripts/itemized-prompts.js';
 import { getSystemMessageByType, initSystemMessages, SAFETY_CHAT, sendSystemMessage, system_message_types, system_messages } from './scripts/system-messages.js';
 import { event_types, eventSource } from './scripts/events.js';
 import { initAccessibility } from './scripts/a11y.js';
@@ -289,7 +289,7 @@ import { MacroEngine } from './scripts/macros/engine/MacroEngine.js';
 import { addChatBackupsBrowser } from './scripts/chat-backups.js';
 import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/MacroDiagnostics.js';
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
-import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
+import { canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 
 // API OBJECT FOR EXTERNAL WIRING
 globalThis.SillyTavern = {
@@ -449,6 +449,106 @@ let isExportPopupOpen = false;
 // Saved here for performance reasons
 const messageTemplate = $('#message_template .mes');
 export const chatElement = $('#chat');
+
+/** Number of trailing chat messages whose code blocks are syntax-highlighted eagerly on render */
+const EAGER_HIGHLIGHT_TAIL_COUNT = 15;
+
+// Single capturing error handler on #chat replaces per-message `.avatar img` error listeners
+chatElement[0]?.addEventListener('error', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLImageElement && target.parentElement?.classList.contains('avatar') && target.closest('.mes')) {
+        target.style.display = 'none';
+        target.parentElement.innerHTML = '<div class="missing-avatar fa-solid fa-user-slash"></div>';
+    }
+}, true);
+
+// Single delegated click/pointerup handlers replace per-code-block copy button listeners
+$(document).on('click', '.code-copy', function (e) {
+    e.stopPropagation();
+});
+$(document).on('pointerup', '.code-copy', async function () {
+    const codeEl = this.closest('code') ?? this.parentElement;
+    if (!codeEl) {
+        return;
+    }
+    const text = codeEl.textContent;
+    await copyText(text);
+    toastr.info(t`Copied!`, '', { timeOut: 2000 });
+});
+
+/** @type {IntersectionObserver|null} Shared observer for deferred syntax highlighting of offscreen code blocks */
+let codeHighlightObserver = null;
+
+/**
+ * Precomputed non-system suffix depth table used during bulk renders (`redisplayChat`, `showMoreMessages`).
+ * @type {Int32Array|null}
+ */
+let bulkMessageDepths = null;
+
+/**
+ * Builds an array mapping each message index `i` to its non-system depth (count of non-system messages at indices `j > i`),
+ * or `-1` if `targetChat[i]` is a system message.
+ * @param {ChatMessage[]} targetChat Chat array
+ * @returns {Int32Array}
+ */
+function computeBulkMessageDepths(targetChat) {
+    const len = targetChat.length;
+    const depths = new Int32Array(len);
+    let nonSystemAfter = 0;
+    for (let i = len - 1; i >= 0; i--) {
+        if (targetChat[i]?.is_system) {
+            depths[i] = -1;
+        } else {
+            depths[i] = nonSystemAfter;
+            nonSystemAfter++;
+        }
+    }
+    return depths;
+}
+
+/**
+ * Returns the first direct-child `.mes` element in `#chat`, or `null`.
+ * @returns {HTMLElement|null}
+ */
+function getFirstDisplayedMessageElement() {
+    const container = chatElement[0];
+    if (!container) {
+        return null;
+    }
+    for (let el = container.firstElementChild; el !== null; el = el.nextElementSibling) {
+        if (el.classList.contains('mes')) {
+            return /** @type {HTMLElement} */ (el);
+        }
+    }
+    return null;
+}
+
+/**
+ * Returns the last direct-child `.mes` element in `#chat`, or `null`.
+ * @returns {HTMLElement|null}
+ */
+function getLastDisplayedMessageElement() {
+    const container = chatElement[0];
+    if (!container) {
+        return null;
+    }
+    for (let el = container.lastElementChild; el !== null; el = el.previousElementSibling) {
+        if (el.classList.contains('mes')) {
+            return /** @type {HTMLElement} */ (el);
+        }
+    }
+    return null;
+}
+
+// Hoisted static regexes used in messageFormatting
+const ENCODE_GT_LOOKBEHIND_REGEX = canUseNegativeLookbehind() ? new RegExp('(?<!^|\\n\\s*)>', 'g') : null;
+const HTML_TAG_REGEX = /<([^>]+)>/g;
+const MESSAGE_QUOTE_REGEX = /<style>[\s\S]*?<\/style>|```[\s\S]*?```|~~~[\s\S]*?~~~|``[\s\S]*?``|`[\s\S]*?`|(".*?")|(\u201C.*?\u201D)|(\u00AB.*?\u00BB)|(\u300C.*?\u300D)|(\u300E.*?\u300F)|(\uFF02.*?\uFF02)/gim;
+const CODE_BLOCK_REGEX = /<code(.*)>[\s\S]*?<\/code>/g;
+/** @type {string|null} */
+let lastNameStripChName = null;
+/** @type {RegExp|null} */
+let lastNameStripRegex = null;
 
 let dialogueResolve = null;
 let dialogueCloseStop = false;
@@ -1530,8 +1630,8 @@ function estimateMessageIntrinsicHeight(mes, metrics) {
 }
 
 export async function showMoreMessages(messagesToLoad = null) {
-    const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');
-    let messageId = Number(firstDisplayedMesId);
+    const firstDisplayedMesAttr = getFirstDisplayedMessageElement()?.getAttribute('mesid');
+    let messageId = (firstDisplayedMesAttr === null || firstDisplayedMesAttr === undefined || firstDisplayedMesAttr === '') ? NaN : Number(firstDisplayedMesAttr);
     let count = messagesToLoad || power_user.chat_truncation || Number.MAX_SAFE_INTEGER;
 
     // If there are no messages displayed, or the message somehow has no mesid, we default to one higher than last message id,
@@ -1547,18 +1647,27 @@ export async function showMoreMessages(messagesToLoad = null) {
 
     const firstId = clamp(messageId - count, 0, Infinity);
     const heightMetrics = getChatHeightEstimateMetrics();
-    const messageElements = [];
-    chat.slice(firstId, messageId).forEach((message, id) => {
-        const messageElement = updateMessageElement(message, { messageId: firstId + id });
-        messageElement[0].style.setProperty('--mes-intrinsic-height', `${estimateMessageIntrinsicHeight(message, heightMetrics)}px`);
-        messageElements.push(messageElement);
-    });
-    // This could be faster: https://developer.mozilla.org/en-US/docs/Web/API/Element/insertAdjacentElement
+    const fragment = document.createDocumentFragment();
+    const eagerHighlightFrom = chat.length - EAGER_HIGHLIGHT_TAIL_COUNT;
+    bulkMessageDepths = computeBulkMessageDepths(chat);
+    try {
+        for (let id = firstId; id < messageId; id++) {
+            const message = chat[id];
+            if (!message) {
+                continue;
+            }
+            const messageElement = updateMessageElement(message, { messageId: id, deferHighlight: id < eagerHighlightFrom });
+            messageElement[0].style.setProperty('--mes-intrinsic-height', `${estimateMessageIntrinsicHeight(message, heightMetrics)}px`);
+            fragment.appendChild(messageElement[0]);
+        }
+    } finally {
+        bulkMessageDepths = null;
+    }
     // Fallback to chatElement if the button isn't where it's expected to be.
     if (showMoreButton[0]) {
-        showMoreButton.after(messageElements);
+        showMoreButton[0].after(fragment);
     } else {
-        chatElement.prepend(messageElements);
+        chatElement[0].prepend(fragment);
     }
 
     refreshSwipeButtons();
@@ -1601,30 +1710,49 @@ export async function printMessages() {
 export async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true } = {}) {
     chatElement.find('.mes.last_mes').removeClass('last_mes');
 
+    if (startIndex === 0) {
+        codeHighlightObserver?.disconnect();
+    }
+
     //Remove messages after index.
     chatElement.find(`.mes[mesid="${startIndex}"]`).nextAll('.mes').addBack().remove();
 
     const t1 = performance.now();
 
-    const messages = targetChat.slice(startIndex);
+    const messageCount = targetChat.length - startIndex;
 
-    if (messages.length > 0) {
+    if (messageCount > 0) {
         const heightMetrics = getChatHeightEstimateMetrics();
-        const newMessageElements = messages.map((message, offset) => {
-            const i = startIndex + offset;
-            const messageElement = updateMessageElement(message, { messageId: i });
-            messageElement[0].style.setProperty('--mes-intrinsic-height', `${estimateMessageIntrinsicHeight(message, heightMetrics)}px`);
-
-            return messageElement[0];
-        });
+        const fragment = document.createDocumentFragment();
+        /** @type {HTMLElement[]} */
+        const newMessageElements = new Array(messageCount);
+        const eagerHighlightFrom = targetChat.length - EAGER_HIGHLIGHT_TAIL_COUNT;
+        bulkMessageDepths = targetChat === chat ? computeBulkMessageDepths(chat) : null;
+        try {
+            for (let offset = 0; offset < messageCount; offset++) {
+                const i = startIndex + offset;
+                const message = targetChat[i];
+                const messageElement = updateMessageElement(message, { messageId: i, deferHighlight: i < eagerHighlightFrom });
+                const el = messageElement[0];
+                el.style.setProperty('--mes-intrinsic-height', `${estimateMessageIntrinsicHeight(message, heightMetrics)}px`);
+                newMessageElements[offset] = el;
+                fragment.appendChild(el);
+            }
+        } finally {
+            bulkMessageDepths = null;
+        }
 
         //The last_mes has been removed, add it to the new last message.
-        newMessageElements.at(-1).classList.add('last_mes');
+        newMessageElements[messageCount - 1].classList.add('last_mes');
 
         //Append to chat in one DOM update.
-        chatElement.append(newMessageElements);
+        chatElement[0].appendChild(fragment);
 
-        applyCharacterTagsToMessageDivs({ mesIds: lodash.range(startIndex, targetChat.length, 1) });
+        applyCharacterTagsToMessageDivs({
+            mesIds: lodash.range(startIndex, targetChat.length, 1),
+            elements: newMessageElements,
+            isNewElements: true,
+        });
     }
 
     refreshSwipeButtons(false, fade);
@@ -1635,38 +1763,67 @@ export async function redisplayChat({ targetChat = chat, startIndex = 0, fade = 
 }
 
 export function scrollOnMediaLoad() {
-    const started = Date.now();
-    const media = chatElement.find('.mes_block img, .mes_block video, .mes_block audio').toArray();
-    let mediaLoaded = 0;
+    const MAX_DELAY = 1000; // 1 second
+    const media = chatElement[0]?.querySelectorAll('.mes_block img, .mes_block video, .mes_block audio');
+    if (!media || media.length === 0) {
+        return;
+    }
 
-    for (const currentElement of media) {
+    const totalMedia = media.length;
+    let mediaLoaded = 0;
+    let pendingListeners = 0;
+    const controller = new AbortController();
+    const { signal } = controller;
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    let timeoutId = null;
+
+    function cleanup() {
+        if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+        }
+        controller.abort();
+    }
+
+    function incrementAndCheck() {
+        if (signal.aborted) {
+            return;
+        }
+        mediaLoaded++;
+        if (mediaLoaded >= totalMedia) {
+            cleanup();
+            scrollChatToBottom({ waitForFrame: true });
+        }
+    }
+
+    for (let i = 0; i < totalMedia; i++) {
+        const currentElement = media[i];
         if (currentElement instanceof HTMLImageElement) {
             if (currentElement.complete) {
-                incrementAndCheck();
+                mediaLoaded++;
             } else {
-                currentElement.addEventListener('load', incrementAndCheck);
-                currentElement.addEventListener('error', incrementAndCheck);
+                pendingListeners++;
+                currentElement.addEventListener('load', incrementAndCheck, { once: true, signal });
+                currentElement.addEventListener('error', incrementAndCheck, { once: true, signal });
             }
-        }
-        if (currentElement instanceof HTMLMediaElement) {
+        } else if (currentElement instanceof HTMLMediaElement) {
             if (currentElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-                incrementAndCheck();
+                mediaLoaded++;
             } else {
-                currentElement.addEventListener('loadeddata', incrementAndCheck);
-                currentElement.addEventListener('error', incrementAndCheck);
+                pendingListeners++;
+                currentElement.addEventListener('loadeddata', incrementAndCheck, { once: true, signal });
+                currentElement.addEventListener('error', incrementAndCheck, { once: true, signal });
             }
         }
     }
 
-    function incrementAndCheck() {
-        const MAX_DELAY = 1000; // 1 second
-        if ((Date.now() - started) > MAX_DELAY) {
-            return;
-        }
-        mediaLoaded++;
-        if (mediaLoaded === media.length) {
-            scrollChatToBottom({ waitForFrame: true });
-        }
+    if (mediaLoaded >= totalMedia) {
+        scrollChatToBottom({ waitForFrame: true });
+        return;
+    }
+
+    if (pendingListeners > 0) {
+        timeoutId = setTimeout(cleanup, MAX_DELAY);
     }
 }
 
@@ -1695,6 +1852,8 @@ export async function clearChat({ clearData = false } = {}) {
         $('#dialogue_del_mes_cancel').trigger('click');
     }
     //This will also remove non '.mes' elements, e.g. '<div id="show_more_messages">Show more messages</div>'.
+    codeHighlightObserver?.disconnect();
+    lastSwipeRefreshSnapshot = null;
     chatElement.children().remove();
     if ($('.zoomed_avatar[forChar]').length) {
         console.debug('saw avatars to remove');
@@ -1702,7 +1861,7 @@ export async function clearChat({ clearData = false } = {}) {
     } else { console.debug('saw no avatars'); }
 
     await saveItemizedPrompts(getCurrentChatId());
-    itemizedPrompts.length = 0;
+    resetItemizedPrompts();
 
     if (clearData) chat.length = 0;
 }
@@ -1927,33 +2086,39 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
     }
 
     // Prompt bias replacement should be applied on the raw message
-    const replacedPromptBias = power_user.user_prompt_bias && substituteParams(power_user.user_prompt_bias);
-    if (!power_user.show_user_prompt_bias && ch_name && !isUser && !isSystem && replacedPromptBias && mes.startsWith(replacedPromptBias)) {
-        mes = mes.slice(replacedPromptBias.length);
+    if (!power_user.show_user_prompt_bias && ch_name && !isUser && !isSystem && power_user.user_prompt_bias) {
+        const replacedPromptBias = substituteParams(power_user.user_prompt_bias);
+        if (replacedPromptBias && mes.startsWith(replacedPromptBias)) {
+            mes = mes.slice(replacedPromptBias.length);
+        }
     }
 
     if (!isSystem) {
-        function getRegexPlacement() {
-            try {
-                if (isReasoning) {
-                    return regex_placement.REASONING;
-                }
-                if (isUser) {
-                    return regex_placement.USER_INPUT;
-                } else if (chat[messageId]?.extra?.type === 'narrator') {
-                    return regex_placement.SLASH_COMMAND;
-                } else {
-                    return regex_placement.AI_OUTPUT;
-                }
-            } catch {
-                return regex_placement.AI_OUTPUT;
-            }
+        let regexPlacement = regex_placement.AI_OUTPUT;
+        if (isReasoning) {
+            regexPlacement = regex_placement.REASONING;
+        } else if (isUser) {
+            regexPlacement = regex_placement.USER_INPUT;
+        } else if (chat[messageId]?.extra?.type === 'narrator') {
+            regexPlacement = regex_placement.SLASH_COMMAND;
         }
 
-        const regexPlacement = getRegexPlacement();
-        const usableMessages = chat.map((x, index) => ({ message: x, index: index })).filter(x => !x.message.is_system);
-        const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));
-        const depth = messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;
+        const numMessageId = Number(messageId);
+        let depth;
+        if (Number.isInteger(numMessageId) && numMessageId >= 0 && numMessageId < chat.length && !chat[numMessageId]?.is_system) {
+            if (bulkMessageDepths !== null && bulkMessageDepths.length === chat.length) {
+                const precomputed = bulkMessageDepths[numMessageId];
+                depth = precomputed >= 0 ? precomputed : undefined;
+            } else {
+                let count = 0;
+                for (let j = numMessageId + 1; j < chat.length; j++) {
+                    if (!chat[j]?.is_system) {
+                        count++;
+                    }
+                }
+                depth = count;
+            }
+        }
 
         mes = MessageFormatter.runStage(MessageFormatter.stage.BEFORE_REGEX, mes,
             { ch_name, isSystem, isUser, messageId, isReasoning },
@@ -1976,32 +2141,36 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
     }
 
     if (!isSystem && power_user.encode_tags) {
-        mes = canUseNegativeLookbehind()
-            ? mes.replaceAll('<', '&lt;').replace(new RegExp('(?<!^|\\n\\s*)>', 'g'), '&gt;')
-            : mes.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        if (mes.includes('<')) {
+            mes = mes.replaceAll('<', '&lt;');
+        }
+        if (mes.includes('>')) {
+            mes = ENCODE_GT_LOOKBEHIND_REGEX
+                ? mes.replace(ENCODE_GT_LOOKBEHIND_REGEX, '&gt;')
+                : mes.replaceAll('>', '&gt;');
+        }
     }
 
     // Make sure reasoning strings are always shown, even if they include "<" or ">"
-    [power_user.reasoning.prefix, power_user.reasoning.suffix].forEach((reasoningString) => {
-        if (!reasoningString || !reasoningString.trim().length) {
-            return;
-        }
-        // Only replace the first occurrence of the reasoning string
-        if (mes.includes(reasoningString)) {
-            mes = mes.replace(reasoningString, escapeHtml(reasoningString));
-        }
-    });
+    const reasoningPrefix = power_user.reasoning.prefix;
+    if (reasoningPrefix && reasoningPrefix.trim().length && mes.includes(reasoningPrefix)) {
+        mes = mes.replace(reasoningPrefix, escapeHtml(reasoningPrefix));
+    }
+    const reasoningSuffix = power_user.reasoning.suffix;
+    if (reasoningSuffix && reasoningSuffix.trim().length && mes.includes(reasoningSuffix)) {
+        mes = mes.replace(reasoningSuffix, escapeHtml(reasoningSuffix));
+    }
 
     if (!isSystem) {
         // Save double quotes in tags as a special character to prevent them from being encoded
-        if (!power_user.encode_tags) {
-            mes = mes.replace(/<([^>]+)>/g, function (_, contents) {
-                return '<' + contents.replace(/"/g, '\ufffe') + '>';
+        if (!power_user.encode_tags && mes.includes('<') && mes.includes('"')) {
+            mes = mes.replace(HTML_TAG_REGEX, function (_, contents) {
+                return contents.includes('"') ? '<' + contents.replaceAll('"', '\ufffe') + '>' : '<' + contents + '>';
             });
         }
 
         mes = mes.replace(
-            /<style>[\s\S]*?<\/style>|```[\s\S]*?```|~~~[\s\S]*?~~~|``[\s\S]*?``|`[\s\S]*?`|(".*?")|(\u201C.*?\u201D)|(\u00AB.*?\u00BB)|(\u300C.*?\u300D)|(\u300E.*?\u300F)|(\uFF02.*?\uFF02)/gim,
+            MESSAGE_QUOTE_REGEX,
             function (match, p1, p2, p3, p4, p5, p6) {
                 if (p1) {
                     // English double quotes
@@ -2029,32 +2198,38 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
         );
 
         // Restore double quotes in tags
-        if (!power_user.encode_tags) {
-            mes = mes.replace(/\ufffe/g, '"');
+        if (!power_user.encode_tags && mes.includes('\ufffe')) {
+            mes = mes.replaceAll('\ufffe', '"');
         }
 
-        mes = mes.replaceAll('\\begin{align*}', '$$');
-        mes = mes.replaceAll('\\end{align*}', '$$');
+        if (mes.includes('\\')) {
+            mes = mes.replaceAll('\\begin{align*}', '$$');
+            mes = mes.replaceAll('\\end{align*}', '$$');
+        }
         mes = converter.makeHtml(mes);
 
-        mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
-            // Firefox creates extra newlines from <br>s in code blocks, so we replace them before converting newlines to <br>s.
-            return match.replace(/\n/gm, '\u0000');
-        });
-        mes = mes.replace(/\u0000/g, '\n'); // Restore converted newlines
+        if (mes.includes('\u0000')) {
+            mes = mes.replaceAll('\u0000', '\n'); // Restore converted newlines
+        }
         mes = mes.trim();
 
-        mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
-            return match.replace(/&amp;/g, '&');
-        });
+        if (mes.includes('<code')) {
+            mes = mes.replace(CODE_BLOCK_REGEX, function (match) {
+                return match.replaceAll('&amp;', '&');
+            });
+        }
 
         mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,
             { ch_name, isSystem, isUser, messageId, isReasoning },
         );
     }
 
-    if (!power_user.allow_name2_display && ch_name && !isUser && !isSystem) {
-        mes = mes.replace(new RegExp(`(^|\n)${escapeRegex(ch_name)}:`, 'g'), '$1');
+    if (!power_user.allow_name2_display && ch_name && !isUser && !isSystem && mes.includes(`${ch_name}:`)) {
+        if (lastNameStripChName !== ch_name) {
+            lastNameStripChName = ch_name;
+            lastNameStripRegex = new RegExp(`(^|\n)${escapeRegex(ch_name)}:`, 'g');
+        }
+        mes = mes.replace(lastNameStripRegex, '$1');
     }
 
     /** @type {DOMPurify.Config} */
@@ -2315,37 +2490,42 @@ export function getMediaIndex(mes) {
  * @param {ChatMessage} mes Message object
  * @param {JQuery<HTMLElement>} messageElement Message element
  * @param {string} [scrollBehavior] Scroll behavior when adjusting scroll position
+ * @param {object} [options] Optional internal flags
+ * @param {boolean} [options.isFreshClone=false] True when `messageElement` was freshly cloned from `#message_template`
  */
-export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROLL_BEHAVIOR.ADJUST) {
+export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROLL_BEHAVIOR.ADJUST, { isFreshClone = false } = {}) {
     ensureMessageMediaIsArray(mes);
+
+    const hasMedia = Array.isArray(mes?.extra?.media) && mes.extra.media.length > 0;
+    const hasFiles = Array.isArray(mes?.extra?.files) && mes.extra.files.length > 0;
+
+    if (isFreshClone && !hasMedia && !hasFiles) {
+        return;
+    }
 
     const fileWrapper = messageElement.find('.mes_file_wrapper');
     const mediaWrapper = messageElement.find('.mes_media_wrapper');
 
-    const hasMedia = Array.isArray(mes?.extra?.media) && mes.extra.media.length > 0;
-    const hasFiles = Array.isArray(mes?.extra?.files) && mes.extra.files.length > 0;
     const mediaDisplay = hasMedia ? getMediaDisplay(mes) : null;
     const hideMessageText = hasMedia && mes?.extra?.inline_image === false;
 
     const mediaBlocks = [];
     const mediaPromises = [];
 
-    const chatHeight = (hasMedia || hasFiles) ? chatElement.prop('scrollHeight') : 0;
-    const scrollPosition = (hasMedia || hasFiles) ? chatElement.scrollTop() : 0;
+    const shouldAdjustScroll = scrollBehavior !== SCROLL_BEHAVIOR.NONE && (hasMedia || hasFiles);
+    const chatHeight = shouldAdjustScroll ? chatElement[0].scrollHeight : 0;
+    const scrollPosition = shouldAdjustScroll ? chatElement[0].scrollTop : 0;
     const doAdjustScroll = () => {
-        if (!hasMedia && !hasFiles) {
-            return;
-        }
-        if (scrollBehavior === SCROLL_BEHAVIOR.NONE) {
+        if (!shouldAdjustScroll) {
             return;
         }
         if (scrollBehavior === SCROLL_BEHAVIOR.KEEP) {
-            chatElement.scrollTop(scrollPosition);
+            chatElement[0].scrollTop = scrollPosition;
             return;
         }
-        const newChatHeight = chatElement.prop('scrollHeight');
+        const newChatHeight = chatElement[0].scrollHeight;
         const diff = newChatHeight - chatHeight;
-        chatElement.scrollTop(scrollPosition + diff);
+        chatElement[0].scrollTop = scrollPosition + diff;
     };
 
     // Set media display attribute
@@ -2579,22 +2759,86 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
     });
 }
 
-export function addCopyToCodeBlocks(messageElement) {
-    const codeBlocks = $(messageElement).find('pre code');
+/**
+ * Highlights a `<code>` element with highlight.js while preserving its `.code-copy` button.
+ * @param {HTMLElement} codeEl Code element to highlight
+ */
+function highlightCodeBlockElement(codeEl) {
+    if (!(codeEl instanceof HTMLElement) || codeEl.dataset.highlighted === 'yes') {
+        return;
+    }
+    const existingCopyButton = codeEl.querySelector(':scope > .code-copy');
+    if (existingCopyButton) {
+        existingCopyButton.remove();
+    }
+    hljs.highlightElement(codeEl);
+    if (existingCopyButton) {
+        codeEl.appendChild(existingCopyButton);
+    }
+}
+
+/**
+ * Returns the shared IntersectionObserver used to lazily highlight offscreen `<pre><code>` blocks.
+ * @returns {IntersectionObserver|null}
+ */
+function getCodeHighlightObserver() {
+    if (codeHighlightObserver) {
+        return codeHighlightObserver;
+    }
+    if (typeof IntersectionObserver !== 'function' || !chatElement[0]) {
+        return null;
+    }
+    codeHighlightObserver = new IntersectionObserver((entries, observer) => {
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (!entry.isIntersecting) {
+                continue;
+            }
+            const codeEl = /** @type {HTMLElement} */ (entry.target);
+            observer.unobserve(codeEl);
+            highlightCodeBlockElement(codeEl);
+        }
+    }, {
+        root: chatElement[0],
+        rootMargin: '600px 0px',
+    });
+    return codeHighlightObserver;
+}
+
+/**
+ * Adds copy buttons and syntax highlighting to `<pre><code>` blocks inside a message element.
+ * @param {JQuery<HTMLElement>|HTMLElement} messageElement Target message element
+ * @param {object} [options] Options
+ * @param {boolean} [options.deferHighlight=false] If true, defer `hljs.highlightElement` until near viewport via IntersectionObserver
+ */
+export function addCopyToCodeBlocks(messageElement, { deferHighlight = false } = {}) {
+    const rootEl = messageElement instanceof HTMLElement ? messageElement : $(messageElement)[0];
+    if (!rootEl) {
+        return;
+    }
+    const codeBlocks = rootEl.querySelectorAll('pre code');
+    if (codeBlocks.length === 0) {
+        return;
+    }
+
+    const observer = deferHighlight ? getCodeHighlightObserver() : null;
+
     for (let i = 0; i < codeBlocks.length; i++) {
-        hljs.highlightElement(codeBlocks.get(i));
-        const copyButton = document.createElement('i');
-        copyButton.classList.add('fa-solid', 'fa-copy', 'code-copy', 'interactable');
-        copyButton.title = 'Copy code';
-        codeBlocks.get(i).appendChild(copyButton);
-        copyButton.addEventListener('click', function (e) {
-            e.stopPropagation();
-        });
-        copyButton.addEventListener('pointerup', async function () {
-            const text = codeBlocks.get(i).textContent;
-            await copyText(text);
-            toastr.info(t`Copied!`, '', { timeOut: 2000 });
-        });
+        const codeEl = /** @type {HTMLElement} */ (codeBlocks[i]);
+        if (observer) {
+            if (codeEl.dataset.highlighted !== 'yes') {
+                observer.observe(codeEl);
+            }
+        } else {
+            highlightCodeBlockElement(codeEl);
+        }
+
+        if (!codeEl.querySelector(':scope > .code-copy')) {
+            const copyButton = document.createElement('i');
+            copyButton.classList.add('fa-solid', 'fa-copy', 'code-copy', 'interactable');
+            copyButton.title = 'Copy code';
+            codeEl.appendChild(copyButton);
+        }
     }
 }
 
@@ -2603,15 +2847,15 @@ export function addCopyToCodeBlocks(messageElement) {
  * @param {ChatMessage} message Message object
  * @param {object} options Options
  * @param {number} [options.messageId] Message ID
- * @param {JQuery<HTMLElement>} [options.messageElement] Message element
+ * @param {JQuery<HTMLElement>|HTMLElement} [options.messageElement] Message element
  * @return {void}
  */
 function updateMessageItemizedPromptButton(message, { messageId = chat.indexOf(message), messageElement = chatElement.find(`.mes[mesid="${messageId}"]`) }) {
-    //if we have itemized messages, and the array isn't null..
-    if (!message.is_user && Array.isArray(itemizedPrompts) && itemizedPrompts.length > 0) {
-        const itemizedPrompt = itemizedPrompts.find(x => Number(x.mesId) === Number(messageId));
-        if (itemizedPrompt) {
-            messageElement.find('.mes_prompt').show();
+    if (!message.is_user && hasItemizedPrompt(messageId)) {
+        const mesDom = messageElement instanceof HTMLElement ? messageElement : messageElement[0];
+        const promptButton = mesDom?.querySelector('.mes_prompt');
+        if (promptButton instanceof HTMLElement) {
+            promptButton.style.display = '';
         }
     }
 }
@@ -2694,17 +2938,29 @@ export function addOneMessage(mes, { type = undefined, insertAfter = null, scrol
     }
 
 
-    //last_mes should always be updated.
-    chatElement.find('.mes.last_mes').removeClass('last_mes');
-    chatElement.children('.mes').last().addClass('last_mes');
+    // Capture previous last message before updating `.last_mes`
+    const prevLastMes = chatElement[0]?.querySelector(':scope > .mes.last_mes') ?? null;
+    if (prevLastMes) {
+        prevLastMes.classList.remove('last_mes');
+    }
+    const newLastMes = getLastDisplayedMessageElement();
+    if (newLastMes) {
+        newLastMes.classList.add('last_mes');
+    }
 
-    if (showSwipes) refreshSwipeButtons();
+    if (showSwipes) {
+        refreshSwipeButtons(false, true, { targetElements: [prevLastMes, messageElement[0], newLastMes] });
+    }
     // Don't scroll if not inserting last
     if (!insertAfter && !insertBefore && scroll) {
         scrollChatToBottom({ waitForFrame: true });
     }
 
-    applyCharacterTagsToMessageDivs({ mesIds: messageId });
+    applyCharacterTagsToMessageDivs({
+        mesIds: messageId,
+        elements: [messageElement[0]],
+        isNewElements: type !== 'swipe',
+    });
     updateEditArrowClasses();
     return messageElement;
 }
@@ -2714,11 +2970,18 @@ export function addOneMessage(mes, { type = undefined, insertAfter = null, scrol
  * @param {ChatMessage} mes Message object
  * @param {object} [options] Options
  * @param {number} [options.messageId=chat.length - 1] Force the message ID
- * @param {JQuery<HTMLElement>} [options.messageElement=messageTemplate.clone()] This message element will be updated with the ChatMessage object.
+ * @param {JQuery<HTMLElement>} [options.messageElement] This message element will be updated with the ChatMessage object.
  * @param {SCROLL_BEHAVIOR} [options.adjustMediaScroll=SCROLL_BEHAVIOR.NONE] Scroll behavior option passed to appendMediaToMessage.
+ * @param {boolean} [options.deferHighlight=false] Defer code block syntax highlighting until near viewport.
  * @returns {JQuery<HTMLElement>} Rendered HTMLElement.
  */
-export function updateMessageElement(mes, { messageId = chat.length - 1, messageElement = messageTemplate.clone(), adjustMediaScroll = SCROLL_BEHAVIOR.NONE } = {}) {
+export function updateMessageElement(mes, { messageId = chat.length - 1, messageElement = undefined, adjustMediaScroll = SCROLL_BEHAVIOR.NONE, deferHighlight = false } = {}) {
+    const isFreshClone = messageElement === undefined;
+    const mesDom = isFreshClone
+        ? /** @type {HTMLElement} */ (messageTemplate[0].cloneNode(true))
+        : (messageElement instanceof HTMLElement ? messageElement : messageElement[0]);
+    const $messageElement = isFreshClone ? $(mesDom) : (messageElement instanceof HTMLElement ? $(mesDom) : messageElement);
+
     let avatarImg = getThumbnailUrl('persona', user_avatar);
 
     //for non-user messages
@@ -2747,64 +3010,126 @@ export function updateMessageElement(mes, { messageId = chat.length - 1, message
     const tokenCount = mes.extra?.token_count;
     const { timerValue, timerTitle } = formatGenerationTimer(mes.gen_started, mes.gen_finished, mes.extra?.token_count, mes.extra?.reasoning_duration, mes.extra?.time_to_first_token);
 
-    messageElement.attr({
-        'mesid': messageId,
-        'swipeid': mes.swipe_id ?? 0,
-        'ch_name': mes.name,
-        'is_user': mes.is_user,
-        'is_system': !!mes.is_system,
-        'bookmark_link': bookmarkLink,
-        'force_avatar': !!mes.force_avatar,
-        'timestamp': timestamp,
-        // ...(type ?? { type }),
-        'type': mes.extra?.type ?? '',
-    });
-
-    messageElement.find('.avatar img').attr('src', avatarImg);
-    messageElement.find('.ch_name .name_text').text(mes.name);
-    messageElement.find('.timestamp').text(timestamp).attr('title', `${mes.extra?.api ? mes.extra.api + ' - ' : ''}${mes.extra?.model ?? ''}`);
-    messageElement.find('.mesIDDisplay').text(`#${messageId}`);
-    tokenCount && messageElement.find('.tokenCounterDisplay').text(`${tokenCount}t`);
-    mes.title && messageElement.attr('title', mes.title);
-    timerValue && messageElement.find('.mes_timer').attr('title', timerTitle).text(timerValue);
-    bookmarkLink && updateBookmarkDisplay(messageElement);
-
-    if (mes.extra?.bias !== '') {
-        const bias = messageFormatting(mes.extra?.bias, '', false, false, -1, {}, false);
-        messageElement.find('.mes_bias').html(bias);
+    mesDom.setAttribute('mesid', String(messageId));
+    mesDom.setAttribute('swipeid', String(mes.swipe_id ?? 0));
+    if (mes.name !== undefined && mes.name !== null) {
+        mesDom.setAttribute('ch_name', String(mes.name));
+    } else if (mes.name === null) {
+        mesDom.removeAttribute('ch_name');
+    }
+    if (mes.is_user !== undefined && mes.is_user !== null) {
+        mesDom.setAttribute('is_user', String(mes.is_user));
+    } else if (mes.is_user === null) {
+        mesDom.removeAttribute('is_user');
+    }
+    mesDom.setAttribute('is_system', String(!!mes.is_system));
+    if (bookmarkLink !== undefined) {
+        if (bookmarkLink === null) {
+            mesDom.removeAttribute('bookmark_link');
+        } else {
+            mesDom.setAttribute('bookmark_link', String(bookmarkLink));
+        }
+    }
+    mesDom.setAttribute('force_avatar', String(!!mes.force_avatar));
+    mesDom.setAttribute('timestamp', timestamp);
+    mesDom.setAttribute('type', String(mes.extra?.type ?? ''));
+    if (mes.title) {
+        mesDom.setAttribute('title', String(mes.title));
     }
 
-    updateReasoningUI(messageElement);
+    const avatarImgEl = mesDom.querySelector('.avatar img');
+    if (avatarImgEl) {
+        avatarImgEl.setAttribute('src', avatarImg);
+    }
+
+    const nameTextEl = mesDom.querySelector('.ch_name .name_text');
+    if (nameTextEl && mes.name !== undefined) {
+        nameTextEl.textContent = String(mes.name);
+    }
+
+    const timestampEl = mesDom.querySelector('.timestamp');
+    if (timestampEl) {
+        timestampEl.textContent = timestamp;
+        timestampEl.setAttribute('title', `${mes.extra?.api ? mes.extra.api + ' - ' : ''}${mes.extra?.model ?? ''}`);
+    }
+
+    const mesIdDisplayEl = mesDom.querySelector('.mesIDDisplay');
+    if (mesIdDisplayEl) {
+        mesIdDisplayEl.textContent = `#${messageId}`;
+    }
+
+    if (tokenCount) {
+        const tokenCounterEl = mesDom.querySelector('.tokenCounterDisplay');
+        if (tokenCounterEl) {
+            tokenCounterEl.textContent = `${tokenCount}t`;
+        }
+    }
+
+    if (timerValue) {
+        const timerEl = mesDom.querySelector('.mes_timer');
+        if (timerEl) {
+            timerEl.setAttribute('title', timerTitle);
+            timerEl.textContent = timerValue;
+        }
+    }
+
+    if (bookmarkLink) {
+        updateBookmarkDisplay($messageElement);
+    }
+
+    if (mes.extra?.bias) {
+        const bias = messageFormatting(mes.extra.bias, '', false, false, -1, {}, false);
+        const biasEl = mesDom.querySelector('.mes_bias');
+        if (biasEl) {
+            biasEl.innerHTML = bias;
+        }
+    } else if (!isFreshClone) {
+        const biasEl = mesDom.querySelector('.mes_bias');
+        if (biasEl && biasEl.firstChild !== null) {
+            biasEl.textContent = '';
+        }
+    }
+
+    if (isFreshClone && !mes.extra?.reasoning && !mes.extra?.reasoning_display_text && !mes.extra?.reasoning_duration) {
+        if (!mes.extra) {
+            mes.extra = {};
+        }
+        const reasoningDetails = mesDom.querySelector('.mes_reasoning_details');
+        if (reasoningDetails instanceof HTMLElement) {
+            reasoningDetails.dataset.state = 'none';
+        }
+    } else {
+        updateReasoningUI($messageElement);
+    }
 
     if (power_user.timestamp_model_icon && mes.extra?.api) {
-        insertSVGIcon(messageElement, mes.extra);
+        insertSVGIcon($messageElement, mes.extra);
     }
 
     if (mes?.extra?.isSmallSys === true) {
-        messageElement.addClass('smallSysMes');
+        mesDom.classList.add('smallSysMes');
     }
 
     if (Array.isArray(mes?.extra?.tool_invocations)) {
-        messageElement.addClass('toolCall');
+        mesDom.classList.add('toolCall');
     }
 
-    updateMessageItemizedPromptButton(mes, { messageId, messageElement });
+    updateMessageItemizedPromptButton(mes, { messageId, messageElement: $messageElement });
 
-    messageElement.find('.avatar img').on('error', function () {
-        $(this).hide();
-        $(this).parent().html('<div class="missing-avatar fa-solid fa-user-slash"></div>');
-    });
+    appendMediaToMessage(mes, $messageElement, adjustMediaScroll, { isFreshClone });
 
-    appendMediaToMessage(mes, messageElement, adjustMediaScroll);
-    messageElement.find('.mes_text').html(messageHTML);
-    addCopyToCodeBlocks(messageElement);
+    const mesTextEl = mesDom.querySelector('.mes_text');
+    if (mesTextEl) {
+        mesTextEl.innerHTML = messageHTML;
+    }
+    addCopyToCodeBlocks($messageElement, { deferHighlight });
 
     // Set the swipes counter for all non-user messages.
     if (!mes.is_user) {
-        updateSwipeCounter(messageId, { message: mes, messageElement });
+        updateSwipeCounter(messageId, { message: mes, messageElement: $messageElement });
     }
 
-    return messageElement;
+    return $messageElement;
 }
 
 /**
@@ -3642,6 +3967,9 @@ function hideStopButton() {
 }
 
 class StreamingProcessor {
+    /** @type {string|undefined} Last raw reasoning string passed into `reasoningHandler.updateReasoning()` */
+    #lastProcessedRawReasoning = undefined;
+
     /**
      * Creates a new streaming processor.
      * @param {string} type Generation type
@@ -3807,13 +4135,24 @@ class StreamingProcessor {
             }
 
             if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
-                chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
-                chat[messageId].swipe_info[chat[messageId].swipe_id] = {
-                    'send_date': chat[messageId].send_date,
-                    'gen_started': chat[messageId].gen_started,
-                    'gen_finished': chat[messageId].gen_finished,
-                    'extra': structuredClone(chat[messageId].extra),
-                };
+                const swipeId = chat[messageId].swipe_id;
+                chat[messageId].swipes[swipeId] = processedText;
+                const swipeInfo = chat[messageId].swipe_info[swipeId];
+                if (swipeInfo && typeof swipeInfo === 'object') {
+                    swipeInfo.send_date = chat[messageId].send_date;
+                    swipeInfo.gen_started = chat[messageId].gen_started;
+                    swipeInfo.gen_finished = chat[messageId].gen_finished;
+                    if (isFinal) {
+                        swipeInfo.extra = structuredClone(chat[messageId].extra);
+                    }
+                } else {
+                    chat[messageId].swipe_info[swipeId] = {
+                        'send_date': chat[messageId].send_date,
+                        'gen_started': chat[messageId].gen_started,
+                        'gen_finished': chat[messageId].gen_finished,
+                        'extra': isFinal ? structuredClone(chat[messageId].extra) : {},
+                    };
+                }
             }
 
             const formattedText = messageFormatting(
@@ -3839,7 +4178,7 @@ class StreamingProcessor {
                 this.messageTimerDom.title = timePassed.timerTitle;
             }
 
-            this.setFirstSwipe(messageId);
+            this.setFirstSwipe(messageId, isFinal);
         }
 
         if (!scrollLock) {
@@ -3948,6 +4287,10 @@ class StreamingProcessor {
         this.abortController.abort();
         this.isStopped = true;
 
+        if (this.type !== 'impersonate' && this.messageId >= 0) {
+            syncMesToSwipe(this.messageId);
+        }
+
         this.markUIGenStopped();
 
         const noEmitTypes = ['swipe', 'impersonate', 'continue'];
@@ -3957,16 +4300,26 @@ class StreamingProcessor {
         }
     }
 
-    setFirstSwipe(messageId) {
+    setFirstSwipe(messageId, isFinal = false) {
         if (this.type !== 'swipe' && this.type !== 'impersonate') {
             if (Array.isArray(chat[messageId].swipes) && chat[messageId].swipes.length === 1 && chat[messageId].swipe_id === 0) {
                 chat[messageId].swipes[0] = chat[messageId].mes;
-                chat[messageId].swipe_info[0] = {
-                    'send_date': chat[messageId].send_date,
-                    'gen_started': chat[messageId].gen_started,
-                    'gen_finished': chat[messageId].gen_finished,
-                    'extra': structuredClone(chat[messageId].extra),
-                };
+                const swipeInfo = chat[messageId].swipe_info[0];
+                if (swipeInfo && typeof swipeInfo === 'object') {
+                    swipeInfo.send_date = chat[messageId].send_date;
+                    swipeInfo.gen_started = chat[messageId].gen_started;
+                    swipeInfo.gen_finished = chat[messageId].gen_finished;
+                    if (isFinal) {
+                        swipeInfo.extra = structuredClone(chat[messageId].extra);
+                    }
+                } else {
+                    chat[messageId].swipe_info[0] = {
+                        'send_date': chat[messageId].send_date,
+                        'gen_started': chat[messageId].gen_started,
+                        'gen_finished': chat[messageId].gen_finished,
+                        'extra': isFinal ? structuredClone(chat[messageId].extra) : {},
+                    };
+                }
             }
         }
     }
@@ -3974,6 +4327,10 @@ class StreamingProcessor {
     onStopStreaming() {
         this.abortController.abort();
         this.isFinished = true;
+
+        if (this.type !== 'impersonate' && this.messageId >= 0) {
+            syncMesToSwipe(this.messageId);
+        }
     }
 
     /**
@@ -4015,8 +4372,12 @@ class StreamingProcessor {
                 if (logprobs) {
                     this.messageLogprobs.push(...(Array.isArray(logprobs) ? logprobs : [logprobs]));
                 }
-                // Get the updated reasoning string into the handler
-                this.reasoningHandler.updateReasoning(this.messageId, state?.reasoning);
+                // Get the updated reasoning string into the handler only when raw reasoning changed
+                const rawReasoning = state?.reasoning;
+                if (rawReasoning !== this.#lastProcessedRawReasoning) {
+                    this.#lastProcessedRawReasoning = rawReasoning;
+                    this.reasoningHandler.updateReasoning(this.messageId, rawReasoning);
+                }
                 this.images = state?.images ?? [];
                 this.reasoningSignature = state?.signature ?? null;
                 await eventSource.emit(event_types.STREAM_TOKEN_RECEIVED, text);
@@ -5500,13 +5861,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         };
 
         //console.log(additionalPromptStuff);
-        const itemizedIndex = itemizedPrompts.findIndex((item) => item.mesId === additionalPromptStuff.mesId);
-
-        if (itemizedIndex !== -1) {
-            itemizedPrompts[itemizedIndex] = additionalPromptStuff;
-        } else {
-            itemizedPrompts.push(additionalPromptStuff);
-        }
+        setItemizedPrompt(additionalPromptStuff);
 
         console.debug(`pushed prompt bits to itemizedPrompts array. Length is now: ${itemizedPrompts.length}`);
 
@@ -8309,71 +8664,143 @@ export async function getSettings(initLoaderHandle = null) {
     await eventSource.emit(event_types.SETTINGS_LOADED);
 }
 
+let isSettingsSaving = false;
+let pendingSettingsSave = false;
+let pendingSettingsLoopCounter = 0;
+/** @type {Promise<void>|null} */
+let pendingSettingsSavePromise = null;
+/** @type {(() => void)|null} */
+let resolvePendingSettingsSave = null;
+
 //MARK: saveSettings()
 export async function saveSettings(loopCounter = 0) {
-    if (deferSettingsSaveForCustomConnection()) return;
-    if (!settingsReady) {
-        console.warn('Settings not ready, scheduling another save');
-        saveSettingsDebounced();
+    if (isSettingsSaving) {
+        pendingSettingsSave = true;
+        pendingSettingsLoopCounter = Math.max(pendingSettingsLoopCounter, loopCounter);
+        if (!pendingSettingsSavePromise) {
+            pendingSettingsSavePromise = new Promise((resolve) => {
+                resolvePendingSettingsSave = resolve;
+            });
+        }
+        return pendingSettingsSavePromise;
+    }
+
+    const canSaveNow = (currentLoopCounter) => {
+        if (deferSettingsSaveForCustomConnection()) return false;
+        if (!settingsReady) {
+            console.warn('Settings not ready, scheduling another save');
+            saveSettingsDebounced();
+            return false;
+        }
+
+        const MAX_RETRIES = 3;
+        if (TempResponseLength.isCustomized()) {
+            if (currentLoopCounter < MAX_RETRIES) {
+                console.warn('Response length is currently being overridden, scheduling another save');
+                saveSettingsDebounced(++currentLoopCounter);
+                return false;
+            }
+            console.error('Response length is currently being overridden, but the save loop has reached the maximum number of retries');
+            TempResponseLength.restore(null);
+        }
+        return true;
+    };
+
+    if (!canSaveNow(loopCounter)) {
         return;
     }
 
-    const MAX_RETRIES = 3;
-    if (TempResponseLength.isCustomized()) {
-        if (loopCounter < MAX_RETRIES) {
-            console.warn('Response length is currently being overridden, scheduling another save');
-            saveSettingsDebounced(++loopCounter);
-            return;
-        }
-        console.error('Response length is currently being overridden, but the save loop has reached the maximum number of retries');
-        TempResponseLength.restore(null);
-    }
-
-    const payload = {
-        firstRun: firstRun,
-        accountStorage: accountStorage.getState(),
-        currentVersion: currentVersion,
-        username: name1,
-        active_character: active_character,
-        active_group: active_group,
-        user_avatar: user_avatar,
-        amount_gen: amount_gen,
-        max_context: max_context,
-        main_api: main_api,
-        world_info_settings: getWorldInfoSettings(),
-        textgenerationwebui_settings: textgen_settings,
-        swipes: swipes,
-        horde_settings: horde_settings,
-        power_user: power_user,
-        extension_settings: extension_settings,
-        tags: tags,
-        tag_map: tag_map,
-        nai_settings: nai_settings,
-        kai_settings: kai_settings,
-        oai_settings: oai_settings,
-        background: background_settings,
-        proxies: proxies,
-        selected_proxy: selected_proxy,
-    };
+    isSettingsSaving = true;
+    let didSave = false;
+    /** @type {(() => void)[]} */
+    const completedResolvers = [];
 
     try {
-        const saveSettingsRequest = await compressRequest({
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(payload),
-            cache: 'no-cache',
-        });
-        const result = await fetch('/api/settings/save', saveSettingsRequest);
+        let currentLoopCounter = loopCounter;
+        while (true) {
+            const payload = {
+                firstRun: firstRun,
+                accountStorage: accountStorage.getState(),
+                currentVersion: currentVersion,
+                username: name1,
+                active_character: active_character,
+                active_group: active_group,
+                user_avatar: user_avatar,
+                amount_gen: amount_gen,
+                max_context: max_context,
+                main_api: main_api,
+                world_info_settings: getWorldInfoSettings(),
+                textgenerationwebui_settings: textgen_settings,
+                swipes: swipes,
+                horde_settings: horde_settings,
+                power_user: power_user,
+                extension_settings: extension_settings,
+                tags: tags,
+                tag_map: tag_map,
+                nai_settings: nai_settings,
+                kai_settings: kai_settings,
+                oai_settings: oai_settings,
+                background: background_settings,
+                proxies: proxies,
+                selected_proxy: selected_proxy,
+            };
 
-        if (!result.ok) {
-            throw new Error(`Failed to save settings: ${result.statusText}`);
+            try {
+                const saveSettingsRequest = await compressRequest({
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    body: JSON.stringify(payload),
+                    cache: 'no-cache',
+                });
+                const result = await fetch('/api/settings/save', saveSettingsRequest);
+
+                if (!result.ok) {
+                    throw new Error(`Failed to save settings: ${result.statusText}`);
+                }
+
+                settings = payload;
+                didSave = true;
+            } catch (error) {
+                console.error('Error saving settings:', error);
+                toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Settings could not be saved`);
+            }
+
+            if (!pendingSettingsSave) {
+                break;
+            }
+
+            pendingSettingsSave = false;
+            currentLoopCounter = pendingSettingsLoopCounter;
+            pendingSettingsLoopCounter = 0;
+            if (resolvePendingSettingsSave) {
+                completedResolvers.push(resolvePendingSettingsSave);
+                resolvePendingSettingsSave = null;
+            }
+            pendingSettingsSavePromise = null;
+
+            if (!canSaveNow(currentLoopCounter)) {
+                break;
+            }
         }
+    } finally {
+        isSettingsSaving = false;
+        if (pendingSettingsSave) {
+            pendingSettingsSave = false;
+            pendingSettingsLoopCounter = 0;
+            if (resolvePendingSettingsSave) {
+                completedResolvers.push(resolvePendingSettingsSave);
+                resolvePendingSettingsSave = null;
+            }
+            pendingSettingsSavePromise = null;
+        }
+    }
 
-        settings = payload;
+    if (didSave) {
         await eventSource.emit(event_types.SETTINGS_UPDATED);
-    } catch (error) {
-        console.error('Error saving settings:', error);
-        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Settings could not be saved`);
+    }
+
+    for (let i = 0; i < completedResolvers.length; i++) {
+        completedResolvers[i]();
     }
 }
 
@@ -9399,11 +9826,17 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
  * @param {Number} mesId
  * @param {object} [options] Options
  * @param {ChatMessage} [options.message=undefined] Swipe numbers from this message will be used instead of mesId.
- * @param {JQuery<HTMLElement>} [options.messageElement=undefined] Target Element. Passing in the message's element will save a DOM query.
+ * @param {JQuery<HTMLElement>|HTMLElement} [options.messageElement=undefined] Target Element. Passing in the message's element will save a DOM query.
  */
-export async function updateSwipeCounter(mesId, { message = undefined, messageElement = undefined } = {}) {
+export function updateSwipeCounter(mesId, { message = undefined, messageElement = undefined } = {}) {
     message ??= chat[mesId];
-    messageElement ??= chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
+    const mesDom = messageElement instanceof HTMLElement
+        ? messageElement
+        : (messageElement ? messageElement[0] : chatElement[0]?.querySelector(`:scope > .mes[mesid="${mesId}"]`));
+
+    if (!(mesDom instanceof HTMLElement)) {
+        return;
+    }
 
     //If the message does not have swipes, create them.
     if (ensureSwipes(message)) {
@@ -9411,22 +9844,27 @@ export async function updateSwipeCounter(mesId, { message = undefined, messageEl
     }
 
     const swipeCounterText = formatSwipeCounter((message?.swipe_id + 1), message?.swipes?.length);
-    const swipeCounter = messageElement.find('.swipes-counter');
-    const swipePickerButton = messageElement.find('.mes_swipe_picker');
-    const canOpenSwipePicker = canOpenSwipePickerForMessage(mesId);
-    const canJumpToSwipe = canJumpToSwipeForMessage(mesId);
+    const swipeCounter = /** @type {HTMLElement|null} */ (mesDom.querySelector('.swipes-counter'));
+    const swipePickerButton = /** @type {HTMLElement|null} */ (mesDom.querySelector('.mes_swipe_picker'));
+    const canOpenSwipePicker = canOpenSwipePickerForMessage(mesId, message);
+    const canJumpToSwipe = canOpenSwipePicker && isSwipingAllowed() && isMessageSwipeable(mesId, message);
 
-    swipeCounter
-        .text(swipeCounterText)
-        .prop('hidden', false)
-        .toggleClass('swipe-picker-enabled', canOpenSwipePicker)
-        .toggleClass(INTERACTABLE_CONTROL_CLASS, canOpenSwipePicker)
-        .attr('role', canOpenSwipePicker ? 'button' : null)
-        .attr('title', canJumpToSwipe ? t`Click to jump to a swipe` : canOpenSwipePicker ? t`Click to view swipe history` : null);
-    swipePickerButton.toggle(canOpenSwipePicker);
-
-    if (!canOpenSwipePicker) {
-        swipeCounter.removeAttr('tabindex');
+    if (swipeCounter) {
+        swipeCounter.textContent = swipeCounterText;
+        swipeCounter.hidden = false;
+        swipeCounter.classList.toggle('swipe-picker-enabled', canOpenSwipePicker);
+        swipeCounter.classList.toggle(INTERACTABLE_CONTROL_CLASS, canOpenSwipePicker);
+        if (canOpenSwipePicker) {
+            swipeCounter.setAttribute('role', 'button');
+            swipeCounter.setAttribute('title', canJumpToSwipe ? t`Click to jump to a swipe` : t`Click to view swipe history`);
+        } else {
+            swipeCounter.removeAttribute('role');
+            swipeCounter.removeAttribute('title');
+            swipeCounter.removeAttribute('tabindex');
+        }
+    }
+    if (swipePickerButton) {
+        swipePickerButton.style.display = canOpenSwipePicker ? '' : 'none';
     }
 }
 
@@ -9458,11 +9896,6 @@ export function isSwipingAllowed() {
 export function isMessageSwipeable(messageId, message = undefined) {
     message ??= chat[messageId];
 
-    //If the message does not have swipes, create them.
-    if (ensureSwipes(message)) {
-        syncMesToSwipe(messageId);
-    }
-
     if (
         //Only messages below the currently edited message can be swiped, if it's not mid-swipe edit.
         ((messageId > (this_edit_mes_id ?? -1)) && (swipeState != SWIPE_STATE.EDITING)) &&
@@ -9478,6 +9911,10 @@ export function isMessageSwipeable(messageId, message = undefined) {
             !message.is_user
         )
     ) {
+        //If the message does not have swipes, create them.
+        if (ensureSwipes(message)) {
+            syncMesToSwipe(messageId);
+        }
         // The message is swipeable.
         return true;
     } else {
@@ -9515,49 +9952,71 @@ export function getOverswipeBehavior(messageId, message = undefined) {
     else { return OVERSWIPE_BEHAVIOR.LOOP; }
 }
 
+/** @type {{ chatLength: number, lastMes: ChatMessage|undefined, lastSwipeId: number|undefined, lastSwipesLen: number, editMesId: number|undefined, tainted: boolean } | null} */
+let lastSwipeRefreshSnapshot = null;
+
+/**
+ * Captures the current swipe-relevant chat state to detect redundant back-to-back `showSwipeButtons()` calls.
+ * @returns {{ chatLength: number, lastMes: ChatMessage|undefined, lastSwipeId: number|undefined, lastSwipesLen: number, editMesId: number|undefined, tainted: boolean }}
+ */
+function getSwipeRefreshSnapshot() {
+    const lastMes = chat[chat.length - 1];
+    return {
+        chatLength: chat.length,
+        lastMes,
+        lastSwipeId: lastMes?.swipe_id,
+        lastSwipesLen: Array.isArray(lastMes?.swipes) ? lastMes.swipes.length : 0,
+        editMesId: this_edit_mes_id,
+        tainted: Boolean(chat_metadata?.tainted),
+    };
+}
+
 /**
  * Refreshes all swipe buttons and updates their swipe counters.
  * This has been optimized for bulk updates by minimizing DOM queries.
  * @param {boolean} updateCounters When true, the swipe counters will also be updated. Typically redundant because addOneMessage updates the counters.
  * @param {boolean} fade By default, the chevrons fade in and out.
+ * @param {object} [options] Optional targeting options
+ * @param {Iterable<HTMLElement|null>|null} [options.targetElements=null] If provided, refresh only these `.mes` elements instead of scanning all messages.
  * @returns
  */
-export function refreshSwipeButtons(updateCounters = false, fade = true) {
+export function refreshSwipeButtons(updateCounters = false, fade = true, { targetElements = null } = {}) {
     //Never show swipe buttons on an empty chat.
     if (chat?.length === 0) return false;
 
     //If swipes are disabled or hidden, hide all swipe buttons.
     if (!isSwipingAllowed()) {
-        $('body').addClass('hideAllSwipeButtons');
+        document.body.classList.add('hideAllSwipeButtons');
+        lastSwipeRefreshSnapshot = null;
         return;
         //Don't hide all swipe buttons.
     } else {
         //CSS will hide all messages.
-        $('body').removeClass('hideAllSwipeButtons');
+        document.body.classList.remove('hideAllSwipeButtons');
     }
-    //Non-messages can appear in chat. '.mes' is required.
-    const messageElements = chatElement.children('.mes[mesid]');
 
-    const firstDisplayedMesId = Number(messageElements.first().attr('mesid'));
-
-    //Group each message.
-    messageElements.each((index, div) => {
-        //This assumes the messages are in order and their Id's are accurate.
-        const messageId = firstDisplayedMesId + index;
-        //Number($(div).attr('mesid')); Would not misscount due to a missing div, but is much slower.
-
+    /**
+     * Updates swipe classes and swipe picker visibility on a single `.mes` element without forced layout reads.
+     * @param {HTMLElement} div Message element
+     * @param {number} messageId Message ID
+     */
+    const updateElement = (div, messageId) => {
+        if (!(div instanceof HTMLElement) || isNaN(messageId)) {
+            return;
+        }
         const message = chat[messageId];
 
         //Chevrons should not fade-in during printMessages. //https://github.com/SillyTavern/SillyTavern/pull/4712#issuecomment-3539315919
         div.classList.toggle('fade', fade);
+
+        const canOpenSwipePicker = canOpenSwipePickerForMessage(messageId, message);
+        const swipePickerButton = /** @type {HTMLElement|null} */ (div.querySelector('.mes_swipe_picker'));
 
         if (isMessageSwipeable(messageId, message)) {
             //If a right swipe would trigger a generation or loop to the first swipe.
             const isLastSwipe = (message?.swipes?.length ?? 1) - 1 <= (message?.swipe_id ?? 0);
             const hasSwipes = (message?.swipes?.length > 1);
             const overswipe = getOverswipeBehavior(messageId, message);
-            const swipePickerButton = $(div).find('.mes_swipe_picker');
-            const canOpenSwipePicker = canOpenSwipePickerForMessage(messageId);
 
             // Chevrons should always be shown on pristine greetings: https://github.com/SillyTavern/SillyTavern/pull/4712#issuecomment-3557893373
             const pristineGreeting = overswipe == OVERSWIPE_BEHAVIOR.PRISTINE_GREETING;
@@ -9571,22 +10030,80 @@ export function refreshSwipeButtons(updateCounters = false, fade = true) {
 
             //If there's only one swipe, the left arrow should not be shown.
             div.classList.toggle('swipes_visible', hasSwipes || pristineGreeting);
-            swipePickerButton.toggle(canOpenSwipePicker);
+            if (swipePickerButton) {
+                swipePickerButton.style.display = canOpenSwipePicker ? '' : 'none';
+            }
 
-            //updateSwipeCounter does not need to be awaited, It can run a bit later.
-            if (updateCounters) updateSwipeCounter(messageId, { message, messageElement: $(div) });
+            if (updateCounters) {
+                updateSwipeCounter(messageId, { message, messageElement: div });
+            }
         } else {
             //Hide all messages that are not swipeable.
             div.classList.remove('swipes_visible', 'last_swipe');
-            $(div).find('.mes_swipe_picker').toggle(canOpenSwipePickerForMessage(messageId));
+            if (swipePickerButton) {
+                swipePickerButton.style.display = canOpenSwipePicker ? '' : 'none';
+            }
         }
-    });
+    };
+
+    if (targetElements !== null) {
+        const seen = new Set();
+        for (const el of targetElements) {
+            if (!(el instanceof HTMLElement) || seen.has(el)) {
+                continue;
+            }
+            seen.add(el);
+            const mesIdAttr = el.getAttribute('mesid');
+            if (mesIdAttr === null || mesIdAttr === '') {
+                continue;
+            }
+            updateElement(el, Number(mesIdAttr));
+        }
+        if (lastSwipeRefreshSnapshot !== null) {
+            lastSwipeRefreshSnapshot = getSwipeRefreshSnapshot();
+        }
+        return;
+    }
+
+    //Non-messages can appear in chat. '.mes' is required.
+    const messageElements = chatElement[0]?.querySelectorAll(':scope > .mes[mesid]');
+    if (!messageElements || messageElements.length === 0) {
+        lastSwipeRefreshSnapshot = getSwipeRefreshSnapshot();
+        return;
+    }
+
+    const firstDisplayedMesId = Number(messageElements[0].getAttribute('mesid'));
+
+    //Group each message.
+    for (let index = 0; index < messageElements.length; index++) {
+        //This assumes the messages are in order and their Id's are accurate.
+        const div = /** @type {HTMLElement} */ (messageElements[index]);
+        const messageId = firstDisplayedMesId + index;
+        updateElement(div, messageId);
+    }
+
+    lastSwipeRefreshSnapshot = getSwipeRefreshSnapshot();
 }
+
 /**
  * This function is misleadingly named. It allows generation then refreshes the swipe buttons and counters.
  */
 export function showSwipeButtons() {
+    const wasHidden = swipesHidden || document.body.classList.contains('hideAllSwipeButtons');
     swipesHidden = false;
+    if (!wasHidden && lastSwipeRefreshSnapshot && isSwipingAllowed()) {
+        const current = getSwipeRefreshSnapshot();
+        if (
+            current.chatLength === lastSwipeRefreshSnapshot.chatLength &&
+            current.lastMes === lastSwipeRefreshSnapshot.lastMes &&
+            current.lastSwipeId === lastSwipeRefreshSnapshot.lastSwipeId &&
+            current.lastSwipesLen === lastSwipeRefreshSnapshot.lastSwipesLen &&
+            current.editMesId === lastSwipeRefreshSnapshot.editMesId &&
+            current.tainted === lastSwipeRefreshSnapshot.tainted
+        ) {
+            return;
+        }
+    }
     refreshSwipeButtons();
 }
 
@@ -9597,6 +10114,7 @@ export function showSwipeButtons() {
  */
 export function hideSwipeButtons({ hideCounters = false } = {}) {
     swipesHidden = true;
+    lastSwipeRefreshSnapshot = null;
     refreshSwipeButtons();
 
     if (hideCounters === true) {
@@ -9772,9 +10290,12 @@ export function updateViewMessageIds(startIndex = null) {
 }
 
 export function getFirstDisplayedMessageId() {
-    const allIds = Array.from(document.querySelectorAll('#chat .mes')).map(el => Number(el.getAttribute('mesid'))).filter(x => !isNaN(x));
-    const minId = Math.min(...allIds);
-    return minId;
+    const mesIdAttr = chatElement[0]?.querySelector(':scope > .mes[mesid]')?.getAttribute('mesid');
+    if (mesIdAttr === null || mesIdAttr === undefined || mesIdAttr === '') {
+        return Infinity;
+    }
+    const id = Number(mesIdAttr);
+    return Number.isNaN(id) ? Infinity : id;
 }
 
 export function updateEditArrowClasses() {
@@ -9782,22 +10303,31 @@ export function updateEditArrowClasses() {
         return;
     }
 
-    const message = chatElement.children('.mes').filter(`.mes[mesid="${this_edit_mes_id}"]`);
+    const chatDom = chatElement[0];
+    if (!chatDom) {
+        return;
+    }
 
-    const downButton = message.find('.mes_edit_down');
-    const upButton = message.find('.mes_edit_up');
-    const copyButton = message.find('.mes_edit_copy');
-    const deleteButton = message.find('.mes_edit_delete');
-    const lastId = Number(chatElement.find('.mes').last().attr('mesid'));
-    const firstId = Number(chatElement.find('.mes').first().attr('mesid'));
+    const editMesId = Number(this_edit_mes_id);
+    const messageDom = chatDom.querySelector(`:scope > .mes[mesid="${editMesId}"]`);
+    if (!messageDom) {
+        return;
+    }
 
-    copyButton.removeClass('disabled');
-    deleteButton.removeClass('disabled');
+    const downButton = messageDom.querySelector('.mes_edit_down');
+    const upButton = messageDom.querySelector('.mes_edit_up');
+    const copyButton = messageDom.querySelector('.mes_edit_copy');
+    const deleteButton = messageDom.querySelector('.mes_edit_delete');
+    const lastId = Number(getLastDisplayedMessageElement()?.getAttribute('mesid'));
+    const firstId = Number(getFirstDisplayedMessageElement()?.getAttribute('mesid'));
+
+    copyButton?.classList.remove('disabled');
+    deleteButton?.classList.remove('disabled');
 
     // The last message cannot be moved down.
-    downButton.toggleClass('disabled', lastId === Number(this_edit_mes_id));
+    downButton?.classList.toggle('disabled', lastId === editMesId);
     // The first message cannot be moved up.
-    upButton.toggleClass('disabled', firstId === Number(this_edit_mes_id));
+    upButton?.classList.toggle('disabled', firstId === editMesId);
 }
 
 /**

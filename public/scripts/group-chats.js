@@ -20,7 +20,7 @@ import {
     uuidv4,
 } from './utils.js';
 import { RA_CountCharTokens, humanizedDateTime, dragElement, favsToHotswap, getMessageTimeStamp } from './RossAscends-mods.js';
-import { power_user, loadMovingUIState, sortEntitiesList } from './power-user.js';
+import { power_user, loadMovingUIState, sortEntitiesList, invalidateFuzzySearchIndex } from './power-user.js';
 import { debounce_timeout } from './constants.js';
 
 import {
@@ -81,7 +81,7 @@ import {
     ensureMessageMediaIsArray,
 } from '../script.js';
 import { printTagList, createTagMapFromList, applyTagsOnCharacterSelect, tag_map, applyTagsOnGroupSelect, printTagFilters, tag_filter_type } from './tags.js';
-import { FILTER_TYPES, FilterHelper } from './filters.js';
+import { FILTER_TYPES, FilterHelper, fuzzySearchCategories } from './filters.js';
 import { isExternalMediaAllowed } from './chats.js';
 import { POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { t } from './i18n.js';
@@ -141,6 +141,77 @@ const saveGroupDebounced = debounce(async (group, reload) => await _save(group, 
 /** @type {Map<string, number>} */
 let groupChatQueueOrder = new Map();
 
+/** @type {Map<string, number>} */
+let avatarIndexMapCache = new Map();
+let avatarIndexMapLen = -1;
+let avatarIndexMapFirst = null;
+let avatarIndexMapLast = null;
+let avatarIndexMapFirstAvatar = null;
+let avatarIndexMapLastAvatar = null;
+
+/**
+ * Invalidates the cached avatar -> character index map.
+ */
+function invalidateAvatarIndexMap() {
+    avatarIndexMapLen = -1;
+}
+
+/**
+ * Returns a cached map of character avatar -> index in `characters`.
+ * Automatically rebuilds when `characters` length or head/tail elements change.
+ * @returns {Map<string, number>}
+ */
+function getAvatarIndexMap() {
+    const len = characters.length;
+    const first = len > 0 ? characters[0] : null;
+    const last = len > 0 ? characters[len - 1] : null;
+    const firstAvatar = first?.avatar ?? null;
+    const lastAvatar = last?.avatar ?? null;
+
+    if (
+        avatarIndexMapLen !== len
+        || avatarIndexMapFirst !== first
+        || avatarIndexMapLast !== last
+        || avatarIndexMapFirstAvatar !== firstAvatar
+        || avatarIndexMapLastAvatar !== lastAvatar
+    ) {
+        avatarIndexMapCache = new Map();
+        for (let i = 0; i < len; i++) {
+            const avatar = characters[i]?.avatar;
+            if (avatar !== undefined && !avatarIndexMapCache.has(avatar)) {
+                avatarIndexMapCache.set(avatar, i);
+            }
+        }
+        avatarIndexMapLen = len;
+        avatarIndexMapFirst = first;
+        avatarIndexMapLast = last;
+        avatarIndexMapFirstAvatar = firstAvatar;
+        avatarIndexMapLastAvatar = lastAvatar;
+    }
+
+    return avatarIndexMapCache;
+}
+
+/**
+ * Looks up the character array index for a given avatar in O(1).
+ * @param {string} avatar Character avatar filename
+ * @param {Map<string, number>} [avatarMap] Optional pre-fetched avatar index map
+ * @returns {number} Character index, or -1 if not found
+ */
+function getCharacterIndexByAvatar(avatar, avatarMap = getAvatarIndexMap()) {
+    const index = avatarMap.get(avatar);
+    if (index !== undefined && characters[index]?.avatar === avatar) {
+        return index;
+    }
+    if (index !== undefined) {
+        avatarIndexMapLen = -1;
+        const rebuilt = getAvatarIndexMap();
+        const freshIndex = rebuilt.get(avatar);
+        return freshIndex !== undefined ? freshIndex : -1;
+    }
+    return -1;
+}
+
 function setAutoModeWorker() {
     clearInterval(autoModeWorker);
     const autoModeDelay = groups.find(x => x.id === selected_group)?.auto_mode_delay ?? DEFAULT_AUTO_MODE_DELAY;
@@ -153,6 +224,7 @@ function setAutoModeWorker() {
  * @param {boolean} reload Whether to reload characters after saving
  */
 async function _save(group, reload = true) {
+    invalidateFuzzySearchIndex(fuzzySearchCategories.groups);
     await fetch('/api/groups/edit', {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -327,7 +399,14 @@ export async function getGroupChat(groupId, reload = false) {
  */
 export function getGroupMembers(groupId = selected_group) {
     const group = groups.find((x) => x.id === groupId);
-    return group?.members.map(member => characters.find(x => x.avatar === member)) ?? [];
+    if (!group) {
+        return [];
+    }
+    const avatarMap = getAvatarIndexMap();
+    return group.members.map((member) => {
+        const idx = getCharacterIndexByAvatar(member, avatarMap);
+        return idx !== -1 ? characters[idx] : undefined;
+    });
 }
 
 /**
@@ -339,9 +418,16 @@ export function getGroupNames() {
         return [];
     }
     const groupMembers = groups.find(x => x.id == selected_group)?.members;
-    return Array.isArray(groupMembers)
-        ? groupMembers.map(x => characters.find(y => y.avatar === x)?.name).filter(x => x)
-        : [];
+    if (!Array.isArray(groupMembers)) {
+        return [];
+    }
+    const avatarMap = getAvatarIndexMap();
+    return groupMembers
+        .map((x) => {
+            const idx = getCharacterIndexByAvatar(x, avatarMap);
+            return idx !== -1 ? characters[idx]?.name : undefined;
+        })
+        .filter(x => x);
 }
 
 /**
@@ -441,17 +527,19 @@ export function getGroupDepthPrompts(groupId, characterId) {
     }
 
     const depthPrompts = [];
+    const avatarMap = getAvatarIndexMap();
+    const disabledSet = new Set(group.disabled_members);
 
     for (const member of group.members) {
-        const index = characters.findIndex(x => x.avatar === member);
-        const character = characters[index];
+        const index = getCharacterIndexByAvatar(member, avatarMap);
+        const character = index !== -1 ? characters[index] : undefined;
 
         if (index === -1 || !character) {
             console.debug(`Skipping missing member: ${member}`);
             continue;
         }
 
-        if (group.disabled_members.includes(member) && characterId !== index) {
+        if (disabledSet.has(member) && characterId !== index) {
             console.debug(`Skipping disabled group member: ${member}`);
             continue;
         }
@@ -546,11 +634,13 @@ export function getGroupCharacterCardsLazy(groupId, characterId) {
      */
     function collectField(fieldName, getter, preprocess = null) {
         const values = [];
+        const avatarMap = getAvatarIndexMap();
+        const disabledSet = new Set(group.disabled_members);
         for (const member of group.members) {
-            const index = characters.findIndex(x => x.avatar === member);
-            const character = characters[index];
+            const index = getCharacterIndexByAvatar(member, avatarMap);
+            const character = index !== -1 ? characters[index] : undefined;
             if (index === -1 || !character) continue;
-            if (group.disabled_members.includes(member) && characterId !== index && group.generation_mode !== group_generation_mode.APPEND_DISABLED) {
+            if (disabledSet.has(member) && characterId !== index && group.generation_mode !== group_generation_mode.APPEND_DISABLED) {
                 continue;
             }
             values.push(replaceAndPrepareForJoin(getter(character), character.name, fieldName, preprocess));
@@ -789,6 +879,7 @@ async function getGroups() {
                 group.chats = group.chats.map(x => String(x));
             }
         }
+        invalidateFuzzySearchIndex(fuzzySearchCategories.groups);
     }
 }
 
@@ -803,8 +894,12 @@ export function getGroupBlock(group) {
 
     // Build inline name list
     if (Array.isArray(group.members) && group.members.length) {
+        const avatarMap = getAvatarIndexMap();
         for (const member of group.members) {
-            const character = characters.find(x => x.avatar === member || x.name === member);
+            const charIndex = getCharacterIndexByAvatar(member, avatarMap);
+            const character = charIndex !== -1
+                ? characters[charIndex]
+                : characters.find(x => x.name === member);
             if (character) {
                 namesList.push(character.name);
                 count++;
@@ -870,17 +965,18 @@ function isValidImageUrl(url) {
  */
 function getGroupAvatar(group) {
     if (!group) {
-        return $(`<div class="avatar"><img src="${default_avatar}"></div>`);
+        return $(`<div class="avatar"><img src="${default_avatar}" loading="lazy" decoding="async"></div>`);
     }
     // if isDataURL or if it's a valid local file url
     if (isValidImageUrl(group.avatar_url)) {
-        return $(`<div class="avatar" title="[Group] ${group.name}"><img src="${group.avatar_url}"></div>`);
+        return $(`<div class="avatar" title="[Group] ${group.name}"><img src="${group.avatar_url}" loading="lazy" decoding="async"></div>`);
     }
 
     const memberAvatars = [];
     if (group && Array.isArray(group.members) && group.members.length) {
+        const avatarMap = getAvatarIndexMap();
         for (const member of group.members) {
-            const charIndex = characters.findIndex(x => x.avatar === member);
+            const charIndex = getCharacterIndexByAvatar(member, avatarMap);
             if (charIndex !== -1 && characters[charIndex].avatar !== 'none') {
                 const avatar = getThumbnailUrl('avatar', characters[charIndex].avatar);
                 memberAvatars.push(avatar);
@@ -897,7 +993,7 @@ function getGroupAvatar(group) {
         const groupAvatar = $(`#group_avatars_template .collage_${avatarCount}`).clone();
 
         for (let i = 0; i < avatarCount; i++) {
-            groupAvatar.find(`.img_${i + 1}`).attr('src', memberAvatars[i]);
+            groupAvatar.find(`.img_${i + 1}`).attr({ src: memberAvatars[i], loading: 'lazy', decoding: 'async' });
         }
 
         groupAvatar.attr('title', `[Group] ${group.name}`);
@@ -911,7 +1007,7 @@ function getGroupAvatar(group) {
 
     // default avatar
     const groupAvatar = $('#group_avatars_template .collage_1').clone();
-    groupAvatar.find('.img_1').attr('src', group.avatar_url || system_avatar);
+    groupAvatar.find('.img_1').attr({ src: group.avatar_url || system_avatar, loading: 'lazy', decoding: 'async' });
     groupAvatar.attr('title', `[Group] ${group.name}`);
     return groupAvatar;
 }
@@ -1054,7 +1150,7 @@ async function generateGroupWrapper(byAutoMode, type = null, params = {}) {
             setCharacterId(chId);
             setCharacterName(characters[chId].name);
             if (power_user.show_group_chat_queue) {
-                printGroupMembers();
+                updateGroupQueueBadges();
             }
             await eventSource.emit(event_types.GROUP_MEMBER_DRAFTED, chId);
 
@@ -1080,7 +1176,7 @@ async function generateGroupWrapper(byAutoMode, type = null, params = {}) {
         setCharacterId(undefined);
         if (power_user.show_group_chat_queue) {
             groupChatQueueOrder = new Map();
-            printGroupMembers();
+            updateGroupQueueBadges();
         }
         setCharacterName('');
         activateSendButtons();
@@ -1114,8 +1210,9 @@ function getLastMessageGenerationId() {
 function activateImpersonate(members) {
     const randomIndex = Math.floor(Math.random() * members.length);
     const activatedMembers = [members[randomIndex]];
+    const avatarMap = getAvatarIndexMap();
     const memberIds = activatedMembers
-        .map((x) => characters.findIndex((y) => y.avatar === x))
+        .map((x) => getCharacterIndexByAvatar(x, avatarMap))
         .filter((x) => x !== -1);
     return memberIds;
 }
@@ -1166,8 +1263,9 @@ function activateSwipe(members, { allowSystem = false } = {}) {
         activatedNames.push(lastMessage.original_avatar);
     }
 
+    const avatarMap = getAvatarIndexMap();
     const memberIds = activatedNames
-        .map((x) => characters.findIndex((y) => y.avatar === x))
+        .map((x) => getCharacterIndexByAvatar(x, avatarMap))
         .filter((x) => x !== -1);
     return memberIds;
 }
@@ -1181,8 +1279,9 @@ function activateListOrder(members) {
     let activatedMembers = members.filter(onlyUnique);
 
     // map to character ids
+    const avatarMap = getAvatarIndexMap();
     const memberIds = activatedMembers
-        .map((x) => characters.findIndex((y) => y.avatar === x))
+        .map((x) => getCharacterIndexByAvatar(x, avatarMap))
         .filter((x) => x !== -1);
     return memberIds;
 }
@@ -1226,7 +1325,7 @@ function activatePooledOrder(members, lastMessage, isUserInput) {
         activatedMember = randomPool[Math.floor(Math.random() * randomPool.length)];
     }
 
-    const memberId = characters.findIndex(y => y.avatar === activatedMember);
+    const memberId = getCharacterIndexByAvatar(activatedMember);
     return memberId !== -1 ? [memberId] : [];
 }
 
@@ -1250,19 +1349,30 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
         bannedUser = undefined;
     }
 
-    // find mentions (excluding self)
+    const avatarMap = getAvatarIndexMap();
+
+    // find mentions (excluding self) - pre-extract member name word Sets once in O(M)
     if (input && input.length) {
-        for (let inputWord of extractAllWords(input)) {
-            for (let member of members) {
-                const character = characters.find(x => x.avatar === member);
+        /** @type {Array<{ member: string, words: Set<string> }>} */
+        const memberWordSets = [];
+        for (const member of members) {
+            const charIndex = getCharacterIndexByAvatar(member, avatarMap);
+            const character = charIndex !== -1 ? characters[charIndex] : null;
 
-                if (!character || character.name === bannedUser) {
-                    continue;
-                }
+            if (!character || character.name === bannedUser) {
+                continue;
+            }
 
-                if (extractAllWords(character.name).includes(inputWord)) {
-                    activatedMembers.push(member);
-                    break;
+            memberWordSets.push({ member, words: new Set(extractAllWords(character.name)) });
+        }
+
+        if (memberWordSets.length > 0) {
+            for (const inputWord of extractAllWords(input)) {
+                for (let i = 0; i < memberWordSets.length; i++) {
+                    if (memberWordSets[i].words.has(inputWord)) {
+                        activatedMembers.push(memberWordSets[i].member);
+                        break;
+                    }
                 }
             }
         }
@@ -1272,7 +1382,8 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
     // activation by talkativeness (in shuffled order, except banned)
     const shuffledMembers = shuffle([...members]);
     for (let member of shuffledMembers) {
-        const character = characters.find((x) => x.avatar === member);
+        const charIndex = getCharacterIndexByAvatar(member, avatarMap);
+        const character = charIndex !== -1 ? characters[charIndex] : null;
 
         if (!character || character.name === bannedUser) {
             continue;
@@ -1296,7 +1407,8 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
     const randomPool = chattyMembers.length > 0 ? chattyMembers : members;
     while (activatedMembers.length === 0 && ++retries <= randomPool.length) {
         const randomIndex = Math.floor(Math.random() * randomPool.length);
-        const character = characters.find((x) => x.avatar === randomPool[randomIndex]);
+        const charIndex = getCharacterIndexByAvatar(randomPool[randomIndex], avatarMap);
+        const character = charIndex !== -1 ? characters[charIndex] : null;
 
         if (!character) {
             continue;
@@ -1310,7 +1422,7 @@ function activateNaturalOrder(members, input, lastMessage, allowSelfResponses, i
 
     // map to character ids
     const memberIds = activatedMembers
-        .map((x) => characters.findIndex((y) => y.avatar === x))
+        .map((x) => getCharacterIndexByAvatar(x, avatarMap))
         .filter((x) => x !== -1);
     return memberIds;
 }
@@ -1336,6 +1448,7 @@ async function deleteGroup(id) {
     }
 
     if (response.ok) {
+        invalidateFuzzySearchIndex(fuzzySearchCategories.groups);
         await clearChat();
         selected_group = null;
         delete tag_map[id];
@@ -1381,16 +1494,19 @@ export async function unshallowGroupMembers(groupId) {
         return;
     }
     const members = group.members;
-    if (!Array.isArray(members)) {
+    if (!Array.isArray(members) || !members.length) {
         return;
     }
+    const avatarMap = getAvatarIndexMap();
+    const promises = [];
     for (const member of members) {
-        const index = characters.findIndex(x => x.avatar === member);
+        const index = getCharacterIndexByAvatar(member, avatarMap);
         if (index === -1) {
             continue;
         }
-        await unshallowCharacter(String(index));
+        promises.push(unshallowCharacter(String(index)));
     }
+    await Promise.all(promises);
 }
 
 let groupAutoModeAbortController = null;
@@ -1447,7 +1563,7 @@ async function modifyGroupMember(groupId, groupMember, isDelete) {
     printTagFilters(tag_filter_type.group_candidates_list);
     printTagFilters(tag_filter_type.group_members_list);
 
-    const groupHasMembers = getGroupCharacters({ doFilter: false, onlyMembers: true }).length > 0;
+    const groupHasMembers = membersArray.length > 0;
     $('#rm_group_submit').prop('disabled', !groupHasMembers);
 }
 
@@ -1534,20 +1650,6 @@ async function onGroupNameInput() {
 }
 
 /**
- * Checks if a character with the given avatar ID is a member of the group.
- * @param {Group} group Group object
- * @param {string} avatarId Avatar ID to check
- * @returns {boolean} True if the avatar is a member of the group, false otherwise
- */
-function isGroupMember(group, avatarId) {
-    if (group && Array.isArray(group.members)) {
-        return group.members.includes(avatarId);
-    } else {
-        return newGroupMembers.includes(avatarId);
-    }
-}
-
-/**
  * Gets group characters based on filters.
  * @param {object} param
  * @param {boolean} [param.doFilter=false] Whether to apply filters
@@ -1596,14 +1698,15 @@ function getGroupCharacters({ doFilter = false, onlyMembers = false } = {}) {
     }
 
     const thisGroup = openGroupId && groups.find((x) => x.id == openGroupId);
+    const memberSet = new Set(thisGroup && Array.isArray(thisGroup.members) ? thisGroup.members : newGroupMembers);
 
-    // Create index map for O(1) lookups when mapping characters to their array indices
-    // (separate from memberIndexMap used later for sorting members by their group order)
-    const characterIndexMap = new Map(characters.map((char, index) => [char, index]));
-
-    const results = characters
-        .filter((x) => isGroupMember(thisGroup, x.avatar) == onlyMembers)
-        .map((x) => ({ item: x, id: characterIndexMap.get(x), type: 'character' }));
+    const results = [];
+    for (let i = 0; i < characters.length; i++) {
+        const char = characters[i];
+        if (memberSet.has(char.avatar) === onlyMembers) {
+            results.push({ item: char, id: i, type: 'character' });
+        }
+    }
 
     // Early return for candidates (non-members)
     if (!onlyMembers) {
@@ -1612,6 +1715,26 @@ function getGroupCharacters({ doFilter = false, onlyMembers = false } = {}) {
 
     // Handle members with manual sort capability
     return handleMembers(results, thisGroup);
+}
+
+/**
+ * Updates queue position badges and active/queued states on rendered group member nodes in place.
+ */
+function updateGroupQueueBadges() {
+    $('.rm_group_members .group_member').each(function () {
+        const $member = $(this);
+        const avatarId = $member.data('id');
+        const queuePosition = groupChatQueueOrder.get(avatarId);
+        const $badge = $member.find('.queue_position');
+        if (queuePosition) {
+            $badge.text(queuePosition);
+            $member.toggleClass('is_queued', queuePosition > 1);
+            $member.toggleClass('is_active', queuePosition === 1);
+        } else {
+            $badge.text('');
+            $member.removeClass('is_queued is_active');
+        }
+    });
 }
 
 function printGroupCandidates() {
@@ -1635,9 +1758,16 @@ function printGroupCandidates() {
             paginationDropdownChangeHandler(e, size);
         },
         callback: function (data) {
-            $('#rm_group_add_members').empty();
-            for (const i of data) {
-                $('#rm_group_add_members').append(getGroupCharacterBlock(i.item));
+            const $container = $('#rm_group_add_members');
+            $container.empty();
+            if (data.length > 0 && $container.length > 0) {
+                const thisGroup = openGroupId ? groups.find(x => x.id == openGroupId) : null;
+                const disabledSet = new Set(thisGroup?.disabled_members ?? []);
+                const fragment = document.createDocumentFragment();
+                for (const i of data) {
+                    fragment.appendChild(getGroupCharacterBlock(i.item, i.id, disabledSet)[0]);
+                }
+                $container[0].appendChild(fragment);
             }
             localizePagination($('#rm_group_add_members_pagination'));
         },
@@ -1667,10 +1797,20 @@ function printGroupMembers() {
                 paginationDropdownChangeHandler(e, size);
             },
             callback: function (data) {
-                $('.rm_group_members').empty();
-                for (const i of data) {
-                    $('.rm_group_members').append(getGroupCharacterBlock(i.item));
-                }
+                const $containers = $('.rm_group_members');
+                const thisGroup = openGroupId ? groups.find(x => x.id == openGroupId) : null;
+                const disabledSet = new Set(thisGroup?.disabled_members ?? []);
+                $containers.each(function () {
+                    const $container = $(this);
+                    $container.empty();
+                    if (data.length > 0) {
+                        const fragment = document.createDocumentFragment();
+                        for (const i of data) {
+                            fragment.appendChild(getGroupCharacterBlock(i.item, i.id, disabledSet)[0]);
+                        }
+                        this.appendChild(fragment);
+                    }
+                });
                 localizePagination($(that));
             },
         });
@@ -1680,16 +1820,19 @@ function printGroupMembers() {
 /**
  * Creates a jQuery element representing a group character block.
  * @param {Character} character Character object
+ * @param {number} [chid] Optional pre-resolved character index in `characters`
+ * @param {Set<string> | null} [disabledSet] Optional pre-built Set of disabled member avatar IDs
  * @returns {JQuery<HTMLElement>} jQuery element representing the group character block
  */
-function getGroupCharacterBlock(character) {
+function getGroupCharacterBlock(character, chid = undefined, disabledSet = null) {
+    const resolvedChid = chid !== undefined ? chid : characters.indexOf(character);
     const avatar = getThumbnailUrl('avatar', character.avatar);
     const template = $('#group_member_template .group_member').clone();
     const isFav = !!character.fav || character.fav == 'true';
     template.data('id', character.avatar);
-    template.find('.avatar img').attr({ 'src': avatar, 'title': character.avatar });
+    template.find('.avatar img').attr({ 'src': avatar, 'title': character.avatar, 'loading': 'lazy', 'decoding': 'async' });
     template.find('.ch_name').text(character.name);
-    template.attr('data-chid', characters.indexOf(character));
+    template.attr('data-chid', resolvedChid);
     template.find('.ch_fav').val(String(isFav));
     template.toggleClass('is_fav', isFav);
 
@@ -1708,11 +1851,12 @@ function getGroupCharacterBlock(character) {
         template.toggleClass('is_active', queuePosition === 1);
     }
 
-    template.toggleClass('disabled', isGroupMemberDisabled(character.avatar));
+    const isDisabled = disabledSet !== null ? disabledSet.has(character.avatar) : isGroupMemberDisabled(character.avatar);
+    template.toggleClass('disabled', isDisabled);
 
     // Display inline tags
     const tagsElement = template.find('.tags');
-    printTagList(tagsElement, { forEntityOrKey: characters.indexOf(character), tagOptions: { isCharacterList: true } });
+    printTagList(tagsElement, { forEntityOrKey: resolvedChid, tagOptions: { isCharacterList: true } });
 
     if (!openGroupId) {
         template.find('[data-action="speak"]').hide();
@@ -2488,4 +2632,9 @@ jQuery(() => {
     $('#group_avatar_button').on('input', uploadGroupAvatar);
     $('#rm_group_restore_avatar').on('click', restoreGroupAvatar);
     $(document).on('click', '.group_member .right_menu_button', onGroupActionClick);
+
+    eventSource.on(event_types.CHARACTER_RENAMED, invalidateAvatarIndexMap);
+    eventSource.on(event_types.CHARACTER_EDITED, invalidateAvatarIndexMap);
+    eventSource.on(event_types.CHARACTER_DELETED, invalidateAvatarIndexMap);
+    eventSource.on(event_types.CHARACTER_DUPLICATED, invalidateAvatarIndexMap);
 });

@@ -5,9 +5,9 @@ import { download, debounce, initScrollHeight, resetScrollHeight, parseJsonFile,
 import { extension_settings, getContext } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
-import { FILTER_TYPES, FilterHelper } from './filters.js';
+import { FILTER_TYPES, FilterHelper, fuzzySearchCategories } from './filters.js';
 import { getTokenCountAsync } from './tokenizers.js';
-import { power_user } from './power-user.js';
+import { invalidateFuzzySearchIndex, power_user } from './power-user.js';
 import { getTagKeyForEntity } from './tags.js';
 import { debounce_timeout, GENERATION_TYPE_TRIGGERS } from './constants.js';
 import { getRegexedString, regex_placement } from './extensions/regex/engine.js';
@@ -98,6 +98,41 @@ export const DEFAULT_WEIGHT = 100;
 export const MAX_SCAN_DEPTH = 1000;
 const MAX_COMMENT_LENGTH = 100;
 const KNOWN_DECORATORS = ['@@activate', '@@dont_activate'];
+const MAX_REGEX_CACHE_SIZE = 4096;
+const STATEFUL_MACRO_REGEX = /\{\{[\s#.~!$]*(?:roll|random|pick|(?:get|set|inc|dec|add|delete|has)(?:global)?var(?:key|index)?|(?:global)?var)\b/i;
+
+/** @type {Map<string, RegExp | null>} Bounded LRU cache for slash-delimited regex keys */
+const parsedRegexCache = new Map();
+/** @type {Map<string, RegExp>} Bounded LRU cache for whole-word plaintext key regexes */
+const wholeWordRegexCache = new Map();
+
+/**
+ * Gets or compiles a cached whole-word regex for a transformed plaintext keyword.
+ * Always resets `lastIndex = 0` before returning.
+ * @param {string} transformedNeedle Case-folded (or case-sensitive) plaintext keyword
+ * @returns {RegExp}
+ */
+function getCachedWholeWordRegex(transformedNeedle) {
+    let regex = wholeWordRegexCache.get(transformedNeedle);
+    if (regex !== undefined) {
+        wholeWordRegexCache.delete(transformedNeedle);
+        wholeWordRegexCache.set(transformedNeedle, regex);
+        regex.lastIndex = 0;
+        return regex;
+    }
+
+    regex = new RegExp(`(?:^|\\W)(${escapeRegex(transformedNeedle)})(?:$|\\W)`);
+    if (wholeWordRegexCache.size >= MAX_REGEX_CACHE_SIZE) {
+        const oldestKey = wholeWordRegexCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            wholeWordRegexCache.delete(oldestKey);
+        }
+    }
+    wholeWordRegexCache.set(transformedNeedle, regex);
+    return regex;
+}
+
+const EMPTY_BUFFER_VIEW = Object.freeze({ raw: '', lower: '' });
 
 // Typedef area
 /**
@@ -233,6 +268,11 @@ class WorldInfoBuffer {
     #startDepth = 0;
 
     /**
+     * @type {Map<string, { raw: string, lower: string | null }>} Memoized joined buffer views per scan state
+     */
+    #viewCache = new Map();
+
+    /**
      * Initialize the buffer with the given messages.
      * @param {string[]} messages Array of messages to add to the buffer
      * @param {WIGlobalScanData} globalScanData Chat independent context to be scanned
@@ -271,20 +311,21 @@ class WorldInfoBuffer {
     }
 
     /**
-     * Gets all messages up to the given depth + recursion buffer.
+     * Gets a memoized `{ raw, lower }` view of the joined buffer up to the given depth + recursion buffer.
+     * Lazily computes `lower` at most once per unique buffer state.
      * @param {WIScanEntry} entry The entry that triggered the scan
      * @param {number} scanState The state of the scan
-     * @returns {string} A slice of buffer until the given depth (inclusive)
+     * @returns {{ raw: string, lower: string | null }} Memoized buffer view
      */
-    get(entry, scanState) {
+    getView(entry, scanState) {
         let depth = entry.scanDepth ?? this.getDepth();
         if (depth <= this.#startDepth) {
-            return '';
+            return EMPTY_BUFFER_VIEW;
         }
 
         if (depth < 0) {
             console.error(`[WI] Invalid WI scan depth ${depth}. Must be >= 0`);
-            return '';
+            return EMPTY_BUFFER_VIEW;
         }
 
         if (depth > MAX_SCAN_DEPTH) {
@@ -292,39 +333,70 @@ class WorldInfoBuffer {
             depth = MAX_SCAN_DEPTH;
         }
 
+        const effectiveDepth = Math.min(depth, this.#depthBuffer.length);
+        const globalData = this.#globalScanData;
+        const globalFieldBitmask =
+            ((entry.matchPersonaDescription && globalData.personaDescription) ? 1 : 0) |
+            ((entry.matchCharacterDescription && globalData.characterDescription) ? 2 : 0) |
+            ((entry.matchCharacterPersonality && globalData.characterPersonality) ? 4 : 0) |
+            ((entry.matchCharacterDepthPrompt && globalData.characterDepthPrompt) ? 8 : 0) |
+            ((entry.matchScenario && globalData.scenario) ? 16 : 0) |
+            ((entry.matchCreatorNotes && globalData.creatorNotes) ? 32 : 0);
+        const injectLen = this.#injectBuffer.length;
+        const includeRecurse = (this.#recurseBuffer.length > 0 && scanState !== scan_state.MIN_ACTIVATIONS) ? 1 : 0;
+        const recurseLen = includeRecurse ? this.#recurseBuffer.length : 0;
+
+        const cacheKey = `${this.#startDepth}|${effectiveDepth}|${globalFieldBitmask}|${injectLen}|${recurseLen}|${includeRecurse}|${this.#skew}`;
+        let view = this.#viewCache.get(cacheKey);
+        if (view !== undefined) {
+            return view;
+        }
+
         const MATCHER = '\x01';
         const JOINER = '\n' + MATCHER;
-        let result = MATCHER + this.#depthBuffer.slice(this.#startDepth, depth).join(JOINER);
+        let result = MATCHER + this.#depthBuffer.slice(this.#startDepth, effectiveDepth).join(JOINER);
 
-        if (entry.matchPersonaDescription && this.#globalScanData.personaDescription) {
-            result += JOINER + this.#globalScanData.personaDescription;
+        if (globalFieldBitmask & 1) {
+            result += JOINER + globalData.personaDescription;
         }
-        if (entry.matchCharacterDescription && this.#globalScanData.characterDescription) {
-            result += JOINER + this.#globalScanData.characterDescription;
+        if (globalFieldBitmask & 2) {
+            result += JOINER + globalData.characterDescription;
         }
-        if (entry.matchCharacterPersonality && this.#globalScanData.characterPersonality) {
-            result += JOINER + this.#globalScanData.characterPersonality;
+        if (globalFieldBitmask & 4) {
+            result += JOINER + globalData.characterPersonality;
         }
-        if (entry.matchCharacterDepthPrompt && this.#globalScanData.characterDepthPrompt) {
-            result += JOINER + this.#globalScanData.characterDepthPrompt;
+        if (globalFieldBitmask & 8) {
+            result += JOINER + globalData.characterDepthPrompt;
         }
-        if (entry.matchScenario && this.#globalScanData.scenario) {
-            result += JOINER + this.#globalScanData.scenario;
+        if (globalFieldBitmask & 16) {
+            result += JOINER + globalData.scenario;
         }
-        if (entry.matchCreatorNotes && this.#globalScanData.creatorNotes) {
-            result += JOINER + this.#globalScanData.creatorNotes;
+        if (globalFieldBitmask & 32) {
+            result += JOINER + globalData.creatorNotes;
         }
 
-        if (this.#injectBuffer.length > 0) {
+        if (injectLen > 0) {
             result += JOINER + this.#injectBuffer.join(JOINER);
         }
 
         // Min activations should not include the recursion buffer
-        if (this.#recurseBuffer.length > 0 && scanState !== scan_state.MIN_ACTIVATIONS) {
+        if (includeRecurse) {
             result += JOINER + this.#recurseBuffer.join(JOINER);
         }
 
-        return result;
+        view = { raw: result, lower: null };
+        this.#viewCache.set(cacheKey, view);
+        return view;
+    }
+
+    /**
+     * Gets all messages up to the given depth + recursion buffer.
+     * @param {WIScanEntry} entry The entry that triggered the scan
+     * @param {number} scanState The state of the scan
+     * @returns {string} A slice of buffer until the given depth (inclusive)
+     */
+    get(entry, scanState) {
+        return this.getView(entry, scanState).raw;
     }
 
     /**
@@ -332,34 +404,47 @@ class WorldInfoBuffer {
      * @param {string} haystack The string to search in
      * @param {string} needle The string to search for
      * @param {WIScanEntry} entry The entry that triggered the scan
+     * @param {{ raw: string, lower: string | null } | null} [view=null] Optional memoized buffer view for lazy case-folding
      * @returns {boolean} True if the string was found in the buffer
      */
-    matchKeys(haystack, needle, entry) {
+    matchKeys(haystack, needle, entry, view = null) {
         // If the needle is a regex, we do regex pattern matching and override all the other options
         const keyRegex = parseRegexFromString(needle);
         if (keyRegex) {
+            keyRegex.lastIndex = 0;
             return keyRegex.test(haystack);
         }
 
         // Otherwise we do normal matching of plaintext with the chosen entry settings
-        haystack = this.#transformString(haystack, entry);
-        const transformedString = this.#transformString(needle, entry);
+        const caseSensitive = entry.caseSensitive ?? world_info_case_sensitive;
+        let transformedHaystack;
+        if (caseSensitive) {
+            transformedHaystack = haystack;
+        } else if (view !== null && haystack === view.raw) {
+            if (view.lower === null) {
+                view.lower = view.raw.toLowerCase();
+            }
+            transformedHaystack = view.lower;
+        } else {
+            transformedHaystack = this.#transformString(haystack, entry);
+        }
+
+        const transformedString = caseSensitive ? needle : needle.toLowerCase();
         const matchWholeWords = entry.matchWholeWords ?? world_info_match_whole_words;
 
         if (matchWholeWords) {
-            const keyWords = transformedString.split(/\s+/);
-
-            if (keyWords.length > 1) {
-                return haystack.includes(transformedString);
+            if (/\s/.test(transformedString)) {
+                return transformedHaystack.includes(transformedString);
             } else {
                 // Use custom boundaries to include punctuation and other non-alphanumeric characters
-                const regex = new RegExp(`(?:^|\\W)(${escapeRegex(transformedString)})(?:$|\\W)`);
-                if (regex.test(haystack)) {
+                const regex = getCachedWholeWordRegex(transformedString);
+                regex.lastIndex = 0;
+                if (regex.test(transformedHaystack)) {
                     return true;
                 }
             }
         } else {
-            return haystack.includes(transformedString);
+            return transformedHaystack.includes(transformedString);
         }
 
         return false;
@@ -426,7 +511,8 @@ class WorldInfoBuffer {
      * @returns {number} The number of key activations for the given entry
      */
     getScore(entry, scanState) {
-        const bufferState = this.get(entry, scanState);
+        const bufferView = this.getView(entry, scanState);
+        const bufferState = bufferView.raw;
         let numberOfPrimaryKeys = 0;
         let numberOfSecondaryKeys = 0;
         let primaryScore = 0;
@@ -436,7 +522,7 @@ class WorldInfoBuffer {
         if (Array.isArray(entry.key)) {
             numberOfPrimaryKeys = entry.key.length;
             for (const key of entry.key) {
-                if (this.matchKeys(bufferState, key, entry)) {
+                if (this.matchKeys(bufferState, key, entry, bufferView)) {
                     primaryScore++;
                 }
             }
@@ -446,7 +532,7 @@ class WorldInfoBuffer {
         if (Array.isArray(entry.keysecondary)) {
             numberOfSecondaryKeys = entry.keysecondary.length;
             for (const key of entry.keysecondary) {
-                if (this.matchKeys(bufferState, key, entry)) {
+                if (this.matchKeys(bufferState, key, entry, bufferView)) {
                     secondaryScore++;
                 }
             }
@@ -496,13 +582,13 @@ class WorldInfoTimedEffects {
     #isDryRun = false;
 
     /**
-     * Buffer for active timed effects.
-     * @type {Record<TimedEffectType, WIScanEntry[]>}
+     * Buffer for active timed effects (entry hashes for O(1) membership checks).
+     * @type {Record<TimedEffectType, Set<number>>}
      */
     #buffer = {
-        'sticky': [],
-        'cooldown': [],
-        'delay': [],
+        'sticky': new Set(),
+        'cooldown': new Set(),
+        'delay': new Set(),
     };
 
     /**
@@ -525,7 +611,7 @@ class WorldInfoTimedEffects {
             chat_metadata.timedWorldInfo.cooldown[key] = effect;
             console.log(`[WI] Adding cooldown entry ${key} on ended sticky: start=${effect.start}, end=${effect.end}, protected=${effect.protected}`);
             // Set the cooldown immediately for this evaluation
-            this.#buffer.cooldown.push(entry);
+            this.#buffer.cooldown.add(this.#getEntryHash(entry));
         },
 
         /**
@@ -613,15 +699,16 @@ class WorldInfoTimedEffects {
     /**
      * Processes entries for a given type of timed effect.
      * @param {TimedEffectType} type Identifier for the type of timed effect
-     * @param {WIScanEntry[]} buffer Buffer to store the entries
+     * @param {Set<number>} buffer Buffer to store active entry hashes
      * @param {(entry: WIScanEntry) => void} onEnded Callback for when a timed effect ends
+     * @param {Map<string, WIScanEntry>} entriesByHash Lookup map from stringified entry hash to entry
      */
-    #checkTimedEffectOfType(type, buffer, onEnded) {
+    #checkTimedEffectOfType(type, buffer, onEnded, entriesByHash) {
         /** @type {[string, WITimedEffect][]} */
         const effects = Object.entries(chat_metadata.timedWorldInfo[type]);
         for (const [key, value] of effects) {
             console.log(`[WI] Processing ${type} entry ${key}`, value);
-            const entry = this.#entries.find(x => String(this.#getEntryHash(x)) === String(value.hash));
+            const entry = entriesByHash.get(String(value.hash));
 
             if (this.#chat.length <= Number(value.start) && !value.protected) {
                 console.log(`[WI] Removing ${type} entry ${key} from timedWorldInfo: chat not advanced`, value);
@@ -654,14 +741,14 @@ class WorldInfoTimedEffects {
                 continue;
             }
 
-            buffer.push(entry);
+            buffer.add(this.#getEntryHash(entry));
             console.log(`[WI] Timed effect "${type}" applied to entry`, entry);
         }
     }
 
     /**
      * Processes entries for the "delay" timed effect.
-     * @param {WIScanEntry[]} buffer Buffer to store the entries
+     * @param {Set<number>} buffer Buffer to store active entry hashes
      */
     #checkDelayEffect(buffer) {
         for (const entry of this.#entries) {
@@ -670,7 +757,7 @@ class WorldInfoTimedEffects {
             }
 
             if (this.#chat.length < entry.delay) {
-                buffer.push(entry);
+                buffer.add(this.#getEntryHash(entry));
                 console.log('[WI] Timed effect "delay" applied to entry', entry);
             }
         }
@@ -681,8 +768,17 @@ class WorldInfoTimedEffects {
      */
     checkTimedEffects() {
         if (!this.#isDryRun) {
-            this.#checkTimedEffectOfType('sticky', this.#buffer.sticky, this.#onEnded.sticky.bind(this));
-            this.#checkTimedEffectOfType('cooldown', this.#buffer.cooldown, this.#onEnded.cooldown.bind(this));
+            /** @type {Map<string, WIScanEntry>} */
+            const entriesByHash = new Map();
+            for (let i = 0; i < this.#entries.length; i++) {
+                const entry = this.#entries[i];
+                const hashKey = String(this.#getEntryHash(entry));
+                if (!entriesByHash.has(hashKey)) {
+                    entriesByHash.set(hashKey, entry);
+                }
+            }
+            this.#checkTimedEffectOfType('sticky', this.#buffer.sticky, this.#onEnded.sticky.bind(this), entriesByHash);
+            this.#checkTimedEffectOfType('cooldown', this.#buffer.cooldown, this.#onEnded.cooldown.bind(this), entriesByHash);
         }
         this.#checkDelayEffect(this.#buffer.delay);
     }
@@ -779,7 +875,7 @@ class WorldInfoTimedEffects {
             return false;
         }
 
-        return this.#buffer[type]?.some(x => this.#getEntryHash(x) === this.#getEntryHash(entry)) ?? false;
+        return this.#buffer[type]?.has(this.#getEntryHash(entry)) ?? false;
     }
 
     /**
@@ -787,7 +883,7 @@ class WorldInfoTimedEffects {
      */
     cleanUp() {
         for (const buffer of Object.values(this.#buffer)) {
-            buffer.splice(0, buffer.length);
+            buffer.clear();
         }
     }
 }
@@ -1010,11 +1106,11 @@ export function setWorldInfoSettings(settings, data) {
     $('#world_info').trigger('change');
     $('#world_editor_select').trigger('change');
 
-    eventSource.on(event_types.CHAT_CHANGED, async () => {
+    eventSource.on(event_types.CHAT_CHANGED, () => {
         const hasWorldInfo = !!chat_metadata[METADATA_KEY] && world_names.includes(chat_metadata[METADATA_KEY]);
         $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
-        // Pre-cache the world info data for the chat for quicker first prompt generation
-        await getSortedEntries();
+        // Pre-cache the world info data for the chat for quicker first prompt generation (non-blocking)
+        void getSortedEntries();
     });
 
     eventSource.on(event_types.WORLDINFO_FORCE_ACTIVATE, (entries) => {
@@ -2102,13 +2198,17 @@ function getWIElement(name) {
  * @returns {any[]} Data with backfilled fields
  */
 function addMissingWorldInfoFields(data) {
+    const templateEntries = Object.entries(newWorldInfoEntryTemplate);
     data.forEach((entry) => {
         // Add missing fields from the template
-        Object.entries(newWorldInfoEntryTemplate).forEach(([key, value]) => {
+        for (let i = 0; i < templateEntries.length; i++) {
+            const [key, value] = templateEntries[i];
             if (!Object.hasOwn(entry, key)) {
-                entry[key] = structuredClone(value);
+                entry[key] = Array.isArray(value)
+                    ? [...value]
+                    : (value && typeof value === 'object' ? structuredClone(value) : value);
             }
-        });
+        }
 
         // Ensure that the key is always an array
         if (!Array.isArray(entry.key)) {
@@ -2215,6 +2315,9 @@ function nullWorldInfo() {
 
 /** @type {Select2Option[]} Cache all keys as selectable dropdown option */
 const worldEntryKeyOptionsCache = [];
+/** @type {Map<string, Select2Option>} O(1) index of worldEntryKeyOptionsCache by option id */
+const worldEntryKeyOptionsMap = new Map();
+const wiKeyOptionsCollator = new Intl.Collator();
 
 /**
  * Update the cache and all select options for the keys with new values to display
@@ -2224,24 +2327,29 @@ const worldEntryKeyOptionsCache = [];
  * @param {boolean?} [options.reset=false] - Whether the cache should be reset. Reset will also not trigger update of the controls, as we expect them to be redrawn anyway
  */
 function updateWorldEntryKeyOptionsCache(keyOptions, { remove = false, reset = false } = {}) {
+    if (reset) {
+        worldEntryKeyOptionsCache.length = 0;
+        worldEntryKeyOptionsMap.clear();
+    }
     if (!keyOptions.length) return;
-    /** @type {Select2Option[]} */
-    const options = keyOptions.map(x => typeof x === 'string' ? { id: getSelect2OptionId(x), text: x } : x);
-    if (reset) worldEntryKeyOptionsCache.length = 0;
-    options.forEach(option => {
-        // Update the cache list
-        let cachedEntry = worldEntryKeyOptionsCache.find(x => x.id == option.id);
+
+    for (let i = 0; i < keyOptions.length; i++) {
+        const raw = keyOptions[i];
+        /** @type {Select2Option} */
+        const option = typeof raw === 'string' ? { id: getSelect2OptionId(raw), text: raw } : raw;
+        const mapKey = String(option.id);
+        const cachedEntry = worldEntryKeyOptionsMap.get(mapKey);
         if (cachedEntry) {
             cachedEntry.count += !remove ? 1 : -1;
         } else if (!remove) {
+            option.count = 1;
             worldEntryKeyOptionsCache.push(option);
-            cachedEntry = option;
-            cachedEntry.count = 1;
+            worldEntryKeyOptionsMap.set(mapKey, option);
         }
-    });
+    }
 
     // Sort by count DESC and then alphabetically
-    worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || a.text.localeCompare(b.text));
+    worldEntryKeyOptionsCache.sort((a, b) => b.count - a.count || wiKeyOptionsCollator.compare(a.text, b.text));
 }
 
 function clearEntryList($list) {
@@ -2256,18 +2364,9 @@ function clearEntryList($list) {
     // Unsubscribe from toggle events, so that mass open won't create new drawers
     $list.find('.inline-drawer').off('inline-drawer-toggle');
 
-    // Step 1: Clean all <option> elements within <select>
-    $list.find('option').each(function () {
-        const $option = $(this);
-        $option.off();
-        $.cleanData([$option[0]]);
-        $option.remove();
-    });
-
-    // Step 2: Clean all <select> elements
-    $list.find('select').each(function () {
+    // Destroy only initialized Select2 controls before clearing the list in one pass
+    $list.find('select.select2-hidden-accessible').each(function () {
         const $select = $(this);
-        // Remove Select2-related data and container if present
         if ($select.data('select2')) {
             try {
                 $select.select2('destroy');
@@ -2275,33 +2374,10 @@ function clearEntryList($list) {
                 console.debug('Select2 destroy failed:', e);
             }
         }
-        const $container = $select.parent();
-        if ($container.length) {
-            $container.find('*').off();
-            $.cleanData($container.find('*').get());
-            $container.remove();
-        }
-
-        $select.off();
-        $.cleanData([$select[0]]);
     });
 
-    // Step 3: Clean <div>, <span>, <input>
-    $list.find('div, span, input').each(function () {
-        const $elem = $(this);
-        $elem.off();
-        $.cleanData([$elem[0]]);
-        $elem.remove();
-    });
-
-    const totalElementsOfAnyKindLeftInList = $list.children().length;
-
-    // Final cleanup
-    if (totalElementsOfAnyKindLeftInList) {
-        console.time('empty');
-        $list.empty();
-        console.timeEnd('empty');
-    }
+    // Single bulk DOM removal and jQuery data/event cleanup
+    $list.empty();
 
     console.timeEnd('clearEntryList');
 }
@@ -2311,10 +2387,9 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
     updateEditor = async (navigation, flashOnNav = true) => await displayWorldEntries(name, data, navigation, flashOnNav);
 
     const worldEntriesList = $('#world_popup_entries_list');
-    clearEntryList(worldEntriesList);
-    worldEntriesList.show();
 
     if (!data || !('entries' in data)) {
+        clearEntryList(worldEntriesList);
         $('#world_popup_new').off('click').on('click', nullWorldInfo);
         $('#world_popup_name_button').off('click').on('click', nullWorldInfo);
         $('#world_popup_export').off('click').on('click', nullWorldInfo);
@@ -2324,6 +2399,8 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
         $('#world_info_pagination').html('');
         return;
     }
+
+    worldEntriesList.show();
 
     // Regardless of whether success is displayed or not. Make sure the delete button is available.
     // Do not put this code behind.
@@ -2388,15 +2465,24 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
         startPage = $('#world_info_pagination').pagination('getCurrentPageNum');
     }
 
+    let cachedEntriesArray = null;
     if (typeof navigation === 'number' && Number(navigation) >= 0) {
-        const data = getDataArray();
-        const uidIndex = data.findIndex(x => x.uid === navigation);
+        cachedEntriesArray = getDataArray();
+        const uidIndex = cachedEntriesArray.findIndex(x => x.uid === navigation);
         const perPage = Number(accountStorage.getItem(storageKey)) || perPageDefault;
         startPage = Math.floor(uidIndex / perPage) + 1;
     }
 
     $('#world_info_pagination').pagination({
-        dataSource: getDataArray,
+        dataSource: (callback) => {
+            if (cachedEntriesArray !== null) {
+                const entries = cachedEntriesArray;
+                cachedEntriesArray = null;
+                callback(entries);
+                return;
+            }
+            getDataArray(callback);
+        },
         pageSize: Number(accountStorage.getItem(storageKey)) || perPageDefault,
         sizeChangerOptions: [10, 25, 50, 100, 500, 1000],
         showSizeChanger: true,
@@ -2443,8 +2529,29 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
             accountStorage.setItem(storageKey, e.target.value);
         },
         afterPaging: function () {
-            $('#world_popup_entries_list textarea[name="comment"]').each(function () {
-                initScrollHeight($(this));
+            requestAnimationFrame(() => {
+                const textareas = document.querySelectorAll('#world_popup_entries_list textarea[name="comment"]');
+                if (!textareas.length) {
+                    return;
+                }
+
+                // Phase 1: Batch all layout reads before any style writes
+                /** @type {Array<{ el: HTMLTextAreaElement, newHeight: number }>} */
+                const updates = [];
+                for (let i = 0; i < textareas.length; i++) {
+                    const el = /** @type {HTMLTextAreaElement} */ (textareas[i]);
+                    const curHeight = parseFloat(getComputedStyle(el).height) || 0;
+                    const curScrollHeight = el.scrollHeight;
+                    const diff = curScrollHeight - curHeight;
+                    if (diff >= 3) {
+                        updates.push({ el, newHeight: curHeight + diff + 3 });
+                    }
+                }
+
+                // Phase 2: Batch all style height writes
+                for (let i = 0; i < updates.length; i++) {
+                    updates[i].el.style.height = `${updates[i].newHeight}px`;
+                }
             });
         },
     });
@@ -2743,6 +2850,42 @@ function verifyWorldInfoSearchSortRule() {
     }
 }
 
+/** @type {WeakMap<object, { entriesRef: any[], length: number, byUid: Map<number, object> }>} */
+const wiOriginalDataIndexCache = new WeakMap();
+
+/**
+ * Resolves an entry inside `data.originalData.entries` by `uid` in O(1) via a WeakMap index.
+ * @param {object} data - The world info data object
+ * @param {number} uid - The unique identifier of the data entry
+ * @returns {object | null} The matching originalData entry, or null
+ */
+function getOriginalDataEntryByUid(data, uid) {
+    const originalData = data?.originalData;
+    const entries = originalData?.entries;
+    if (!Array.isArray(entries)) {
+        return null;
+    }
+
+    let cached = wiOriginalDataIndexCache.get(originalData);
+    if (!cached || cached.entriesRef !== entries || cached.length !== entries.length) {
+        const byUid = new Map();
+        for (let i = 0; i < entries.length; i++) {
+            const item = entries[i];
+            if (item && !byUid.has(item.uid)) {
+                byUid.set(item.uid, item);
+            }
+        }
+        cached = { entriesRef: entries, length: entries.length, byUid };
+        wiOriginalDataIndexCache.set(originalData, cached);
+    }
+
+    const entry = cached.byUid.get(uid);
+    if (entry && entry.uid === uid) {
+        return entry;
+    }
+    return null;
+}
+
 /**
  * Sets the value of a specific key in the original data entry corresponding to the given uid
  * This needs to be called whenever you update JSON data fields.
@@ -2754,15 +2897,12 @@ function verifyWorldInfoSearchSortRule() {
  * @param {any} value - The value to be set.
  */
 export function setWIOriginalDataValue(data, uid, key, value) {
-    if (data.originalData && Array.isArray(data.originalData.entries)) {
-        let originalEntry = data.originalData.entries.find(x => x.uid === uid);
-
-        if (!originalEntry) {
-            return;
-        }
-
-        setValueByPath(originalEntry, key, value);
+    const originalEntry = getOriginalDataEntryByUid(data, uid);
+    if (!originalEntry) {
+        return;
     }
+
+    setValueByPath(originalEntry, key, value);
 }
 
 /**
@@ -2779,6 +2919,7 @@ export function deleteWIOriginalDataValue(data, uid) {
 
         if (originalIndex >= 0) {
             data.originalData.entries.splice(originalIndex, 1);
+            wiOriginalDataIndexCache.delete(data.originalData);
         }
     }
 }
@@ -2899,30 +3040,52 @@ function isValidRegex(input) {
  * @returns {RegExp|null} The regex object, or null if not a valid regex
  */
 export function parseRegexFromString(input) {
+    if (typeof input !== 'string' || input.charCodeAt(0) !== 47 /* '/' */) {
+        return null; // Fast path: non-slash-prefixed plaintext keywords cannot be delimited regexes
+    }
+
+    if (parsedRegexCache.has(input)) {
+        const cached = parsedRegexCache.get(input);
+        parsedRegexCache.delete(input);
+        parsedRegexCache.set(input, cached);
+        if (cached !== null) {
+            cached.lastIndex = 0;
+        }
+        return cached;
+    }
+
+    /** @type {RegExp | null} */
+    let compiled = null;
+
     // Extracting the regex pattern and flags
     let match = input.match(/^\/([\w\W]+?)\/([gimsuy]*)$/);
-    if (!match) {
-        return null; // Not a valid regex format
+    if (match) {
+        let [, pattern, flags] = match;
+
+        // If we find any unescaped slash delimiter, we also exit out.
+        // JS doesn't care about delimiters inside regex patterns, but for this to be a valid regex outside of our implementation,
+        // we have to make sure that our delimiter is correctly escaped. Or every other engine would fail.
+        if (!pattern.match(/(^|[^\\])\//)) {
+            // Now we need to actually unescape the slash delimiters, because JS doesn't care about delimiters
+            pattern = pattern.replace('\\/', '/');
+
+            // Then we compile the regex. If it fails, it was invalid syntax.
+            try {
+                compiled = new RegExp(pattern, flags);
+            } catch {
+                compiled = null;
+            }
+        }
     }
 
-    let [, pattern, flags] = match;
-
-    // If we find any unescaped slash delimiter, we also exit out.
-    // JS doesn't care about delimiters inside regex patterns, but for this to be a valid regex outside of our implementation,
-    // we have to make sure that our delimiter is correctly escaped. Or every other engine would fail.
-    if (pattern.match(/(^|[^\\])\//)) {
-        return null;
+    if (parsedRegexCache.size >= MAX_REGEX_CACHE_SIZE) {
+        const oldestKey = parsedRegexCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            parsedRegexCache.delete(oldestKey);
+        }
     }
-
-    // Now we need to actually unescape the slash delimiters, because JS doesn't care about delimiters
-    pattern = pattern.replace('\\/', '/');
-
-    // Then we return the regex. If it fails, it was invalid syntax.
-    try {
-        return new RegExp(pattern, flags);
-    } catch (e) {
-        return null;
-    }
+    parsedRegexCache.set(input, compiled);
+    return compiled;
 }
 
 /**
@@ -3057,8 +3220,10 @@ function handleMatchCheckboxHelper({ template, entry, fieldName, data, name }) {
         const uid = $(this).data('uid');
         const value = $(this).prop('checked');
         data.entries[uid][fieldName] = value;
-        setWIOriginalDataValue(data, uid, key, data.entries[uid][fieldName]);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, key, data.entries[uid][fieldName]);
+            await saveWorldInfo(name, data);
+        }
     });
     checkBoxElem.prop('checked', !!entry[fieldName]).trigger('input', { noSave: true });
 }
@@ -3084,12 +3249,32 @@ function updatePosOrdDisplayHelper({ template, data, uid }) {
 }
 
 /**
- * Helper to initialize character filter select2.
+ * Builds Select2 AJAX option items for all characters and tags on demand.
+ * @returns {Array<{ id: string, text: string, itemType: 'character' | 'tag' }>}
+ */
+function getCharacterAndTagSelect2Options() {
+    const context = getContext();
+    const options = [];
+    for (let i = 0; i < context.characters.length; i++) {
+        const character = context.characters[i];
+        const charName = character.avatar.replace(/\.[^/.]+$/, '') ?? character.name;
+        options.push({ id: charName, text: charName, itemType: 'character' });
+    }
+    for (let i = 0; i < context.tags.length; i++) {
+        const tag = context.tags[i];
+        options.push({ id: tag.id, text: `[Tag] ${tag.name}`, itemType: 'tag' });
+    }
+    return options;
+}
+
+/**
+ * Helper to initialize character filter select2 with lazy AJAX data transport.
  * @param {JQuery<HTMLElement>} characterFilter - The select element for character filter.
  */
 function initCharacterFilterSelect2Helper(characterFilter) {
     if (!isMobile()) {
         $(characterFilter).select2({
+            ajax: dynamicSelect2DataViaAjax(getCharacterAndTagSelect2Options),
             width: '100%',
             placeholder: t`Tie this entry to specific characters or characters with specific tags`,
             allowClear: true,
@@ -3100,29 +3285,104 @@ function initCharacterFilterSelect2Helper(characterFilter) {
 
 /**
  * Helper to fill character and tag options for character filter.
+ * Pre-populates only saved selected items; desktop Select2 queries the rest lazily via AJAX,
+ * while mobile/non-Select2 populates remaining options lazily on first focus/mousedown via DocumentFragment.
  * @param {object} params - Parameters for filling options.
  * @param {JQuery<HTMLElement>} params.characterFilter - The select element to fill with options.
  * @param {object} params.entry - The entry object containing character filter data.
  */
 function fillCharacterAndTagOptionsHelper({ characterFilter, entry }) {
-    const characters = getContext().characters;
-    characters.forEach((character) => {
-        const option = document.createElement('option');
-        const name = character.avatar.replace(/\.[^/.]+$/, '') ?? character.name;
-        option.innerText = name;
-        option.selected = entry.characterFilter?.names?.includes(name);
-        option.setAttribute('data-type', 'character');
-        characterFilter.append(option);
-    });
-    const tags = getContext().tags;
-    tags.forEach((tag) => {
-        const option = document.createElement('option');
-        option.innerText = `[Tag] ${tag.name}`;
-        option.selected = entry.characterFilter?.tags?.includes(tag.id);
-        option.value = tag.id;
-        option.setAttribute('data-type', 'tag');
-        characterFilter.append(option);
-    });
+    const selectedNames = Array.isArray(entry.characterFilter?.names) ? entry.characterFilter.names : [];
+    const selectedTags = Array.isArray(entry.characterFilter?.tags) ? entry.characterFilter.tags : [];
+
+    const selectedNameSet = new Set(selectedNames);
+    const selectedTagSet = new Set(selectedTags);
+
+    if (selectedNameSet.size > 0 || selectedTagSet.size > 0) {
+        const context = getContext();
+        const fragment = document.createDocumentFragment();
+
+        if (selectedNameSet.size > 0) {
+            const addedNames = new Set();
+            for (let i = 0; i < context.characters.length; i++) {
+                const character = context.characters[i];
+                const charName = character.avatar.replace(/\.[^/.]+$/, '') ?? character.name;
+                if (selectedNameSet.has(charName) && !addedNames.has(charName)) {
+                    addedNames.add(charName);
+                    const option = document.createElement('option');
+                    option.innerText = charName;
+                    option.value = charName;
+                    option.selected = true;
+                    option.setAttribute('data-type', 'character');
+                    fragment.appendChild(option);
+                }
+            }
+        }
+
+        if (selectedTagSet.size > 0) {
+            const addedTags = new Set();
+            for (let i = 0; i < context.tags.length; i++) {
+                const tag = context.tags[i];
+                if (selectedTagSet.has(tag.id) && !addedTags.has(tag.id)) {
+                    addedTags.add(tag.id);
+                    const option = document.createElement('option');
+                    option.innerText = `[Tag] ${tag.name}`;
+                    option.value = tag.id;
+                    option.selected = true;
+                    option.setAttribute('data-type', 'tag');
+                    fragment.appendChild(option);
+                }
+            }
+        }
+
+        if (fragment.childNodes.length > 0 && characterFilter[0]) {
+            characterFilter[0].appendChild(fragment);
+        }
+    }
+
+    // Mobile / non-Select2 fallback: lazily populate remaining options on first focus/mousedown
+    if (isMobile()) {
+        characterFilter.one('focus mousedown', function () {
+            const context = getContext();
+            const existingCharNames = new Set();
+            const existingTagIds = new Set();
+            for (const opt of this.options) {
+                const type = opt.getAttribute('data-type');
+                if (type === 'character') {
+                    existingCharNames.add(opt.innerText);
+                } else if (type === 'tag') {
+                    existingTagIds.add(opt.value);
+                }
+            }
+
+            const fragment = document.createDocumentFragment();
+            for (let i = 0; i < context.characters.length; i++) {
+                const character = context.characters[i];
+                const charName = character.avatar.replace(/\.[^/.]+$/, '') ?? character.name;
+                if (!existingCharNames.has(charName)) {
+                    const option = document.createElement('option');
+                    option.innerText = charName;
+                    option.value = charName;
+                    option.setAttribute('data-type', 'character');
+                    fragment.appendChild(option);
+                }
+            }
+            for (let i = 0; i < context.tags.length; i++) {
+                const tag = context.tags[i];
+                if (!existingTagIds.has(tag.id)) {
+                    const option = document.createElement('option');
+                    option.innerText = `[Tag] ${tag.name}`;
+                    option.value = tag.id;
+                    option.setAttribute('data-type', 'tag');
+                    fragment.appendChild(option);
+                }
+            }
+
+            if (fragment.childNodes.length > 0) {
+                this.appendChild(fragment);
+            }
+        });
+    }
 }
 
 /**
@@ -3140,19 +3400,41 @@ function handleCharacterFilterChangeHelper({ characterFilter, data, entry, name 
             return;
         }
         const uid = $(this).data('uid');
-        const selected = $(this).find(':selected');
-        if ((!selected || selected?.length === 0) && !data.entries[uid].characterFilter?.isExclude) {
+        /** @type {string[]} */
+        let names = [];
+        /** @type {string[]} */
+        let selectedTagIds = [];
+
+        if ($(this).data('select2')) {
+            const selectedData = $(this).select2('data');
+            for (let i = 0; i < selectedData.length; i++) {
+                const item = selectedData[i];
+                const itemType = item.itemType || item.element?.getAttribute?.('data-type');
+                if (item.element && itemType && !item.element.hasAttribute('data-type')) {
+                    item.element.setAttribute('data-type', itemType);
+                }
+                if (itemType === 'character') {
+                    names.push(item.text);
+                } else if (itemType === 'tag') {
+                    selectedTagIds.push(item.id);
+                }
+            }
+        } else {
+            const selected = $(this).find(':selected');
+            names = selected.filter('[data-type="character"]').map((_, el) => el instanceof HTMLOptionElement && el.innerText).toArray();
+            selectedTagIds = selected.filter('[data-type="tag"]').map((_, el) => el instanceof HTMLOptionElement && el.value).toArray();
+        }
+
+        if (names.length === 0 && selectedTagIds.length === 0 && !data.entries[uid].characterFilter?.isExclude) {
             delete data.entries[uid].characterFilter;
         } else {
-            const names = selected.filter('[data-type="character"]').map((_, e) => e instanceof HTMLOptionElement && e.innerText).toArray();
-            const tags = selected.filter('[data-type="tag"]').map((_, e) => e instanceof HTMLOptionElement && e.value).toArray();
             Object.assign(
                 data.entries[uid],
                 {
                     characterFilter: {
                         isExclude: data.entries[uid].characterFilter?.isExclude ?? false,
                         names: names,
-                        tags: tags,
+                        tags: selectedTagIds,
                     },
                 },
             );
@@ -3182,8 +3464,10 @@ function handleProbabilityInputHelper({ probabilityInput, data, entry, name }) {
                 $(this).val(data.entries[uid].probability);
             }
         }
-        setWIOriginalDataValue(data, uid, 'extensions.probability', data.entries[uid].probability);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, 'extensions.probability', data.entries[uid].probability);
+            await saveWorldInfo(name, data);
+        }
     });
     probabilityInput.val(entry.probability).trigger('input', { noSave: true });
     probabilityInput.css('width', 'calc(3em + 15px)');
@@ -3234,8 +3518,10 @@ function handleBooleanSelectHelper({ selectElem, entry, entryKey, data, name }) 
         const uid = $(this).data('uid');
         const value = $(this).val();
         data.entries[uid][entryKey] = value === 'null' ? null : value === 'true';
-        setWIOriginalDataValue(data, uid, `extensions.${entryKey.replace(/[A-Z]/g, m => `_${m.toLowerCase()}`)}`, data.entries[uid][entryKey]);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, `extensions.${entryKey.replace(/[A-Z]/g, m => `_${m.toLowerCase()}`)}`, data.entries[uid][entryKey]);
+            await saveWorldInfo(name, data);
+        }
     });
     selectElem.val((entry[entryKey] === null || entry[entryKey] === undefined) ? 'null' : entry[entryKey] ? 'true' : 'false').trigger('input', { noSave: true });
 }
@@ -3267,8 +3553,10 @@ function handleNumberInputHelper({ inputElem, entry, entryKey, data, name, min, 
             }
         }
         data.entries[uid][entryKey] = !isNaN(value) ? value : null;
-        setWIOriginalDataValue(data, uid, `extensions.${entryKey.replace(/[A-Z]/g, m => `_${m.toLowerCase()}`)}`, data.entries[uid][entryKey]);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, `extensions.${entryKey.replace(/[A-Z]/g, m => `_${m.toLowerCase()}`)}`, data.entries[uid][entryKey]);
+            await saveWorldInfo(name, data);
+        }
     });
     inputElem.val(entry[entryKey] ?? (clamp ? min : '')).trigger('input', { noSave: true });
 }
@@ -3293,20 +3581,26 @@ function handleEntryStateSelectorHelper({ entryStateSelector, entry, data, name 
             case 'constant':
                 data.entries[uid].constant = true;
                 data.entries[uid].vectorized = false;
-                setWIOriginalDataValue(data, uid, 'constant', true);
-                setWIOriginalDataValue(data, uid, 'extensions.vectorized', false);
+                if (!noSave) {
+                    setWIOriginalDataValue(data, uid, 'constant', true);
+                    setWIOriginalDataValue(data, uid, 'extensions.vectorized', false);
+                }
                 break;
             case 'normal':
                 data.entries[uid].constant = false;
                 data.entries[uid].vectorized = false;
-                setWIOriginalDataValue(data, uid, 'constant', false);
-                setWIOriginalDataValue(data, uid, 'extensions.vectorized', false);
+                if (!noSave) {
+                    setWIOriginalDataValue(data, uid, 'constant', false);
+                    setWIOriginalDataValue(data, uid, 'extensions.vectorized', false);
+                }
                 break;
             case 'vectorized':
                 data.entries[uid].constant = false;
                 data.entries[uid].vectorized = true;
-                setWIOriginalDataValue(data, uid, 'constant', false);
-                setWIOriginalDataValue(data, uid, 'extensions.vectorized', true);
+                if (!noSave) {
+                    setWIOriginalDataValue(data, uid, 'constant', false);
+                    setWIOriginalDataValue(data, uid, 'extensions.vectorized', true);
+                }
                 break;
         }
         !noSave && await saveWorldInfo(name, data);
@@ -3381,8 +3675,10 @@ export async function getWorldEntry(name, data, entry) {
         const value = $(this).val();
         !skipReset && await resetScrollHeight(this);
         data.entries[uid].comment = value;
-        setWIOriginalDataValue(data, uid, 'comment', data.entries[uid].comment);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, 'comment', data.entries[uid].comment);
+            await saveWorldInfo(name, data);
+        }
     });
     commentInput.val(entry.comment).trigger('input', { skipReset: true, noSave: true });
 
@@ -3394,8 +3690,10 @@ export async function getWorldEntry(name, data, entry) {
         const value = Number($(this).val());
         data.entries[uid].order = !isNaN(value) ? value : 0;
         updatePosOrdDisplayHelper({ template: headerTemplate, data, uid });
-        setWIOriginalDataValue(data, uid, 'insertion_order', data.entries[uid].order);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, 'insertion_order', data.entries[uid].order);
+            await saveWorldInfo(name, data);
+        }
     });
     orderInput.val(entry.order).trigger('input', { noSave: true });
     orderInput.css('width', 'calc(3em + 15px)');
@@ -3431,10 +3729,12 @@ export async function getWorldEntry(name, data, entry) {
             data.entries[uid].role = null;
         }
         updatePosOrdDisplayHelper({ template: headerTemplate, data, uid });
-        setWIOriginalDataValue(data, uid, 'position', data.entries[uid].position == 0 ? 'before_char' : 'after_char');
-        setWIOriginalDataValue(data, uid, 'extensions.position', data.entries[uid].position);
-        setWIOriginalDataValue(data, uid, 'extensions.role', data.entries[uid].role);
-        !noSave && await saveWorldInfo(name, data);
+        if (!noSave) {
+            setWIOriginalDataValue(data, uid, 'position', data.entries[uid].position == 0 ? 'before_char' : 'after_char');
+            setWIOriginalDataValue(data, uid, 'extensions.position', data.entries[uid].position);
+            setWIOriginalDataValue(data, uid, 'extensions.role', data.entries[uid].role);
+            await saveWorldInfo(name, data);
+        }
     });
     const roleValue = entry.position === world_info_position.atDepth ? String(entry.role ?? extension_prompt_roles.SYSTEM) : '';
     headerTemplate.find(`select[name="position"] option[value="${entry.position}"][data-role="${roleValue}"]`).prop('selected', true).trigger('input', { noSave: true });
@@ -3605,8 +3905,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = Number($(this).val());
             data.entries[uid].selectiveLogic = !isNaN(value) ? value : world_info_logic.AND_ANY;
-            setWIOriginalDataValue(data, uid, 'selectiveLogic', data.entries[uid].selectiveLogic);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'selectiveLogic', data.entries[uid].selectiveLogic);
+                await saveWorldInfo(name, data);
+            }
         });
         editTemplate.find(`select[name="entryLogicType"] option[value=${entry.selectiveLogic}]`).prop('selected', true).trigger('input', { noSave: true });
 
@@ -3617,8 +3919,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).prop('checked');
             data.entries[uid].selective = value;
-            setWIOriginalDataValue(data, uid, 'selective', data.entries[uid].selective);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'selective', data.entries[uid].selective);
+                await saveWorldInfo(name, data);
+            }
             const keysecondary = $(this).closest('.world_entry').find('.keysecondary');
             const keysecondarytextpole = $(this).closest('.world_entry').find('.keysecondarytextpole');
             const keyprimaryselect = $(this).closest('.world_entry').find('.keyprimaryselect');
@@ -3648,21 +3952,20 @@ export async function getWorldEntry(name, data, entry) {
                 Object.assign(data.entries[uid], { characterFilter: { isExclude: true, names: [], tags: [] } });
             }
             if (data.entries[uid]?.characterFilter?.names?.length > 0) {
-                for (const name of [...data.entries[uid].characterFilter.names]) {
-                    if (!getContext().characters.find(x => x.avatar.replace(/\.[^/.]+$/, '') === name)) {
-                        data.entries[uid].characterFilter.names = data.entries[uid].characterFilter.names.filter(x => x !== name);
-                    }
-                }
+                const validCharNames = new Set(getContext().characters.map(x => x.avatar.replace(/\.[^/.]+$/, '')));
+                data.entries[uid].characterFilter.names = data.entries[uid].characterFilter.names.filter(n => validCharNames.has(n));
             }
-            setWIOriginalDataValue(data, uid, 'character_filter', data.entries[uid].characterFilter);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'character_filter', data.entries[uid].characterFilter);
+                await saveWorldInfo(name, data);
+            }
         });
         characterExclusionInput.prop('checked', entry.characterFilter?.isExclude ?? false).trigger('input', { noSave: true });
 
         const characterFilter = editTemplate.find('select[name="characterFilter"]');
         characterFilter.data('uid', entry.uid);
-        initCharacterFilterSelect2Helper(characterFilter);
         fillCharacterAndTagOptionsHelper({ characterFilter, entry });
+        initCharacterFilterSelect2Helper(characterFilter);
         handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });
 
         // Content
@@ -3680,8 +3983,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).val();
             data.entries[uid].content = value;
-            setWIOriginalDataValue(data, uid, 'content', data.entries[uid].content);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'content', data.entries[uid].content);
+                await saveWorldInfo(name, data);
+            }
             if (!skipCount) countTokensDebounced(counter, value);
         });
         contentInput.val(entry.content).trigger('input', { skipCount: true, noSave: true });
@@ -3694,8 +3999,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).val();
             data.entries[uid].outletName = value;
-            setWIOriginalDataValue(data, uid, 'extensions.outlet_name', data.entries[uid].outletName);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.outlet_name', data.entries[uid].outletName);
+                await saveWorldInfo(name, data);
+            }
         });
         outletNameInput.val(entry.outletName ?? '').trigger('input', { noSave: true });
         setTimeout(() => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }), 1);
@@ -3718,8 +4025,10 @@ export async function getWorldEntry(name, data, entry) {
                 return;
             }
             data.entries[uid].scanDepth = !isEmpty && !isNaN(value) && value >= 0 && value <= MAX_SCAN_DEPTH ? Math.floor(value) : null;
-            setWIOriginalDataValue(data, uid, 'extensions.scan_depth', data.entries[uid].scanDepth);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.scan_depth', data.entries[uid].scanDepth);
+                await saveWorldInfo(name, data);
+            }
         });
         scanDepthInput.val(entry.scanDepth ?? null).trigger('input', { noSave: true });
 
@@ -3730,8 +4039,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = String($(this).val()).trim();
             data.entries[uid].group = value;
-            setWIOriginalDataValue(data, uid, 'extensions.group', data.entries[uid].group);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.group', data.entries[uid].group);
+                await saveWorldInfo(name, data);
+            }
         });
         groupInput.val(entry.group ?? '').trigger('input', { noSave: true });
         setTimeout(() => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }), 1);
@@ -3743,8 +4054,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).prop('checked');
             data.entries[uid].groupOverride = value;
-            setWIOriginalDataValue(data, uid, 'extensions.group_override', data.entries[uid].groupOverride);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.group_override', data.entries[uid].groupOverride);
+                await saveWorldInfo(name, data);
+            }
         });
         groupOverrideInput.prop('checked', entry.groupOverride).trigger('input', { noSave: true });
 
@@ -3783,8 +4096,10 @@ export async function getWorldEntry(name, data, entry) {
             const value = toggled ? data.entries[uid].delayUntilRecursion || true : false;
             if (!toggled) delayUntilRecursionLevelInput.val('');
             data.entries[uid].delayUntilRecursion = value;
-            setWIOriginalDataValue(data, uid, 'extensions.delay_until_recursion', data.entries[uid].delayUntilRecursion);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.delay_until_recursion', data.entries[uid].delayUntilRecursion);
+                await saveWorldInfo(name, data);
+            }
         });
         delayUntilRecursionInput.prop('checked', entry.delayUntilRecursion).trigger('input', { noSave: true });
         delayUntilRecursionLevelInput.on('input', async function (_, { noSave = false } = {}) {
@@ -3795,8 +4110,10 @@ export async function getWorldEntry(name, data, entry) {
                     : !isNaN(Number(content)) ? Number(content)
                         : false;
             data.entries[uid].delayUntilRecursion = value;
-            setWIOriginalDataValue(data, uid, 'extensions.delay_until_recursion', data.entries[uid].delayUntilRecursion);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.delay_until_recursion', data.entries[uid].delayUntilRecursion);
+                await saveWorldInfo(name, data);
+            }
         });
         delayUntilRecursionLevelInput.val(['number', 'string'].includes(typeof entry.delayUntilRecursion) ? entry.delayUntilRecursion : '').trigger('input', { noSave: true });
 
@@ -3820,8 +4137,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).val();
             data.entries[uid].automationId = value;
-            setWIOriginalDataValue(data, uid, 'extensions.automation_id', data.entries[uid].automationId);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.automation_id', data.entries[uid].automationId);
+                await saveWorldInfo(name, data);
+            }
         });
         automationIdInput.val(entry.automationId ?? '').trigger('input', { noSave: true });
         setTimeout(() => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)), 1);
@@ -3833,8 +4152,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).val();
             data.entries[uid].triggers = Array.isArray(value) ? value : [];
-            setWIOriginalDataValue(data, uid, 'extensions.triggers', data.entries[uid].triggers);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.triggers', data.entries[uid].triggers);
+                await saveWorldInfo(name, data);
+            }
         });
         if (!isMobile()) {
             generationTypeTriggers.select2({
@@ -3856,8 +4177,10 @@ export async function getWorldEntry(name, data, entry) {
             const uid = $(this).data('uid');
             const value = $(this).prop('checked');
             data.entries[uid].ignoreBudget = value;
-            setWIOriginalDataValue(data, uid, 'extensions.ignore_budget', data.entries[uid].ignoreBudget);
-            !noSave && await saveWorldInfo(name, data);
+            if (!noSave) {
+                setWIOriginalDataValue(data, uid, 'extensions.ignore_budget', data.entries[uid].ignoreBudget);
+                await saveWorldInfo(name, data);
+            }
         });
         ignoreBudgetInput.prop('checked', entry.ignoreBudget ?? false).trigger('input', { noSave: true });
 
@@ -4181,6 +4504,7 @@ export async function saveWorldInfo(name, data, immediately = false) {
 
     // Update cache immediately, so any future call can pull from this
     worldInfoCache.set(name, data);
+    invalidateFuzzySearchIndex(fuzzySearchCategories.worldInfo);
 
     if (immediately) {
         return await _save(name, data);
@@ -4472,6 +4796,71 @@ export async function createNewWorldInfo(worldName, { interactive = false } = {}
     return true;
 }
 
+/**
+ * Shallow-clones a single WI entry for scanning while preserving exact property insertion order
+ * (so `getStringHash(JSON.stringify(entry))` remains bit-identical) and isolating mutable arrays/sub-objects
+ * from `worldInfoCache`.
+ * @param {object} entry Raw entry from world info data
+ * @param {string} worldName Source world info book name
+ * @returns {object} Shallow-cloned entry with `world` attached
+ */
+function cloneWorldInfoEntryForScan(entry, worldName) {
+    const { uid, ...rest } = entry;
+    const cloned = { uid, world: worldName, ...rest };
+    if (Array.isArray(entry.key)) {
+        cloned.key = [...entry.key];
+    }
+    if (Array.isArray(entry.keysecondary)) {
+        cloned.keysecondary = [...entry.keysecondary];
+    }
+    if (Array.isArray(entry.triggers)) {
+        cloned.triggers = [...entry.triggers];
+    }
+    if (entry.characterFilter && typeof entry.characterFilter === 'object' && !Array.isArray(entry.characterFilter)) {
+        const cf = { ...entry.characterFilter };
+        if (Array.isArray(entry.characterFilter.names)) {
+            cf.names = [...entry.characterFilter.names];
+        }
+        if (Array.isArray(entry.characterFilter.tags)) {
+            cf.tags = [...entry.characterFilter.tags];
+        }
+        cloned.characterFilter = cf;
+    }
+    if (entry.extensions && typeof entry.extensions === 'object' && !Array.isArray(entry.extensions)) {
+        cloned.extensions = { ...entry.extensions };
+    }
+    return cloned;
+}
+
+/**
+ * Loads world info entries for scanning without deep-cloning `originalData` from `worldInfoCache`.
+ * @param {string} worldName World info book name
+ * @returns {Promise<object[]>} Shallow-cloned scan entries
+ */
+async function loadWorldInfoEntriesForScan(worldName) {
+    if (!worldName) {
+        return [];
+    }
+
+    let rawData;
+    if (worldInfoCache.has(worldName)) {
+        rawData = Map.prototype.get.call(worldInfoCache, worldName);
+    } else {
+        rawData = await loadWorldInfo(worldName);
+    }
+
+    if (!rawData || !rawData.entries) {
+        return [];
+    }
+
+    const keys = Object.keys(rawData.entries);
+    const result = new Array(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+        result[i] = cloneWorldInfoEntryForScan(rawData.entries[keys[i]], worldName);
+    }
+    return result;
+}
+
 async function getCharacterLore() {
     const character = characters[this_chid];
     const name = character?.name;
@@ -4511,8 +4900,7 @@ async function getCharacterLore() {
             continue;
         }
 
-        const data = await loadWorldInfo(worldName);
-        const newEntries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: worldName, ...rest })) : [];
+        const newEntries = await loadWorldInfoEntriesForScan(worldName);
         entries = entries.concat(newEntries);
 
         if (!newEntries.length) {
@@ -4531,8 +4919,7 @@ async function getGlobalLore() {
 
     let entries = [];
     for (const worldName of selected_world_info) {
-        const data = await loadWorldInfo(worldName);
-        const newEntries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: worldName, ...rest })) : [];
+        const newEntries = await loadWorldInfoEntriesForScan(worldName);
         entries = entries.concat(newEntries);
     }
 
@@ -4553,8 +4940,7 @@ async function getChatLore() {
         return [];
     }
 
-    const data = await loadWorldInfo(chatWorld);
-    const entries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: chatWorld, ...rest })) : [];
+    const entries = await loadWorldInfoEntriesForScan(chatWorld);
 
     console.debug(`[WI] Chat lore has ${entries.length} entries`, [chatWorld]);
 
@@ -4579,8 +4965,7 @@ async function getPersonaLore() {
         return [];
     }
 
-    const data = await loadWorldInfo(personaWorld);
-    const entries = data ? Object.keys(data.entries).map((x) => data.entries[x]).map(({ uid, ...rest }) => ({ uid, world: personaWorld, ...rest })) : [];
+    const entries = await loadWorldInfoEntriesForScan(personaWorld);
 
     console.debug(`[WI] Persona lore has ${entries.length} entries`, [personaWorld]);
 
@@ -4635,9 +5020,19 @@ export async function getSortedEntries() {
 
         console.debug(`[WI] Found ${entries.length} world lore entries. Sorted by strategy`, Object.entries(world_info_insertion_strategy).find((x) => x[1] === world_info_character_strategy));
 
-        // Need to deep clone the entries to avoid modifying the cached data
+        // Backfill missing fields and shallow-clone entries (omitting unused originalData) so plugins can mutate safely without mutating worldInfoCache
         addMissingWorldInfoFields(entries);
-        return structuredClone(entries);
+        return entries.map((entry) => {
+            const cloned = {
+                ...entry,
+                key: [...(entry.key || [])],
+                keysecondary: [...(entry.keysecondary || [])],
+            };
+            if ('originalData' in cloned) {
+                delete cloned.originalData;
+            }
+            return cloned;
+        });
     } catch (e) {
         console.error(e);
         return [];
@@ -4764,6 +5159,38 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 
     console.debug(`[WI] --- SEARCHING ENTRIES (on ${sortedEntries.length} entries) ---`);
 
+    // Hoist per-scan invariants outside the scan loop
+    const currentCharaFilename = getCharaFilename();
+    const currentTagKey = getTagKeyForEntity(this_chid);
+    const currentTagMapEntry = currentTagKey ? context.tagMap[currentTagKey] : null;
+    const currentTagSet = Array.isArray(currentTagMapEntry) ? new Set(currentTagMapEntry) : null;
+
+    // Cache substituted keys per (entry, rawKey) for stateless keys within this checkWorldInfo pass
+    /** @type {Map<object, Map<string, string>>} */
+    const substitutedKeyCache = new Map();
+
+    /**
+     * Substitutes macros in a keyword, caching results for stateless keys within the current scan pass.
+     * @param {object} entry WI entry
+     * @param {string} rawKey Raw keyword
+     * @returns {string} Substituted keyword
+     */
+    function getSubstitutedKey(entry, rawKey) {
+        if (typeof rawKey !== 'string' || STATEFUL_MACRO_REGEX.test(rawKey)) {
+            return substituteParams(rawKey);
+        }
+        let entryCache = substitutedKeyCache.get(entry);
+        if (entryCache === undefined) {
+            entryCache = new Map();
+            substitutedKeyCache.set(entry, entryCache);
+        } else if (entryCache.has(rawKey)) {
+            return entryCache.get(rawKey);
+        }
+        const substituted = substituteParams(rawKey);
+        entryCache.set(rawKey, substituted);
+        return substituted;
+    }
+
     while (scanState) {
         //if world_info_max_recursion_steps is non-zero min activations are disabled, and vice versa
         if (world_info_max_recursion_steps && world_info_max_recursion_steps <= count) {
@@ -4815,7 +5242,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
 
             // Check if this entry applies to the character or if it's excluded
             if (entry.characterFilter && entry.characterFilter?.names?.length > 0) {
-                const nameIncluded = entry.characterFilter.names.includes(getCharaFilename());
+                const nameIncluded = entry.characterFilter.names.includes(currentCharaFilename);
                 const filtered = entry.characterFilter.isExclude ? nameIncluded : !nameIncluded;
 
                 if (filtered) {
@@ -4825,20 +5252,14 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             }
 
             if (entry.characterFilter && entry.characterFilter?.tags?.length > 0) {
-                const tagKey = getTagKeyForEntity(this_chid);
+                if (currentTagSet) {
+                    // If tag map intersects with the tag exclusion list, skip
+                    const includesTag = entry.characterFilter.tags.some((tag) => currentTagSet.has(tag));
+                    const filtered = entry.characterFilter.isExclude ? includesTag : !includesTag;
 
-                if (tagKey) {
-                    const tagMapEntry = context.tagMap[tagKey];
-
-                    if (Array.isArray(tagMapEntry)) {
-                        // If tag map intersects with the tag exclusion list, skip
-                        const includesTag = tagMapEntry.some((tag) => entry.characterFilter.tags.includes(tag));
-                        const filtered = entry.characterFilter.isExclude ? includesTag : !includesTag;
-
-                        if (filtered) {
-                            log('filtered out by tag');
-                            continue;
-                        }
+                    if (filtered) {
+                        log('filtered out by tag');
+                        continue;
                     }
                 }
             }
@@ -4908,13 +5329,14 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 continue;
             }
 
-            // Cache the text to scan before the loop, it won't change its content
-            const textToScan = buffer.get(entry, scanState);
+            // Memoized buffer view with lazy case-folded haystack
+            const bufferView = buffer.getView(entry, scanState);
+            const textToScan = bufferView.raw;
 
             // PRIMARY KEYWORDS
             let primaryKeyMatch = entry.key.find(key => {
-                const substituted = substituteParams(key);
-                return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry);
+                const substituted = getSubstitutedKey(entry, key);
+                return substituted && buffer.matchKeys(textToScan, substituted.trim(), entry, bufferView);
             });
 
             if (!primaryKeyMatch) {
@@ -4945,8 +5367,8 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
                 let hasAnyMatch = false;
                 let hasAllMatch = true;
                 for (let keysecondary of entry.keysecondary) {
-                    const secondarySubstituted = substituteParams(keysecondary);
-                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry);
+                    const secondarySubstituted = getSubstitutedKey(entry, keysecondary);
+                    const hasSecondaryMatch = secondarySubstituted && buffer.matchKeys(textToScan, secondarySubstituted.trim(), entry, bufferView);
 
                     if (hasSecondaryMatch) hasAnyMatch = true;
                     if (!hasSecondaryMatch) hasAllMatch = false;
@@ -5015,7 +5437,45 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
         console.debug('[WI] --- PROBABILITY CHECKS ---');
         !newEntries.length && console.debug('[WI] No probability checks to do');
 
+        // Pre-tokenize stateless candidate entry bodies in parallel batches (concurrency 6)
+        // so individual entry bodies hit tokenCache on subsequent turns (0 HTTP requests)
+        /** @type {Map<object, string>} */
+        const preSubstitutedContent = new Map();
+        /** @type {Map<object, number>} */
+        const preTokenizedCounts = new Map();
+        if (!token_budget_overflowed && newEntries.length > 0) {
+            /** @type {Array<{ entry: object, chunk: string, isGuaranteed: boolean }>} */
+            const chunksToTokenize = [];
+            for (const entry of newEntries) {
+                if (typeof entry.content === 'string' && !STATEFUL_MACRO_REGEX.test(entry.content)) {
+                    const preview = substituteParams(entry.content);
+                    preSubstitutedContent.set(entry, preview);
+                    const isGuaranteed = !entry.useProbability || entry.probability === 100 || timedEffects.isEffectActive('sticky', entry);
+                    chunksToTokenize.push({ entry, chunk: `${preview}\n`, isGuaranteed });
+                }
+            }
+
+            const PRETOKENIZE_CONCURRENCY = 6;
+            let guaranteedLowerBound = textToScanTokens;
+            for (let i = 0; i < chunksToTokenize.length; i += PRETOKENIZE_CONCURRENCY) {
+                const batch = chunksToTokenize.slice(i, i + PRETOKENIZE_CONCURRENCY);
+                const counts = await Promise.all(batch.map(item => getTokenCountAsync(item.chunk)));
+                for (let j = 0; j < batch.length; j++) {
+                    preTokenizedCounts.set(batch[j].entry, counts[j]);
+                    if (batch[j].isGuaranteed && !batch[j].entry.ignoreBudget) {
+                        // Subtract conservative upper bound on per-message tokenizer overhead (16)
+                        guaranteedLowerBound += Math.max(0, counts[j] - 16);
+                    }
+                }
+                if (guaranteedLowerBound >= budget + 256) {
+                    break;
+                }
+            }
+        }
+
         let ignoresBudget = newEntries.filter(e => e.ignoreBudget).length;
+        let runningTokens = textToScanTokens;
+        let acceptedSinceExact = 0;
 
         for (const entry of newEntries) {
             ignoresBudget -= (entry.ignoreBudget ? 1 : 0);
@@ -5056,21 +5516,36 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
             }
 
             // Substitute macros inline, for both this checking and also future processing
-            entry.content = substituteParams(entry.content);
-            newContent += `${entry.content}\n`;
+            entry.content = preSubstitutedContent.has(entry)
+                ? preSubstitutedContent.get(entry)
+                : substituteParams(entry.content);
+            const entryChunk = `${entry.content}\n`;
+            newContent += entryChunk;
 
-            if (!entry.ignoreBudget && (textToScanTokens + (await getTokenCountAsync(newContent))) >= budget) {
-                if (!token_budget_overflowed) {
-                    console.debug('[WI] --- BUDGET OVERFLOW CHECK ---');
-                    if (world_info_overflow_alert) {
-                        console.warn(`[WI] budget of ${budget} reached, stopping after ${allActivatedEntries.size} entries`);
-                        toastr.warning(`World info budget reached after ${allActivatedEntries.size} entries.`, 'World Info');
-                    } else {
-                        console.debug(`[WI] budget of ${budget} reached, stopping after ${allActivatedEntries.size} entries`);
+            if (!token_budget_overflowed) {
+                const entryTokens = preTokenizedCounts.has(entry)
+                    ? preTokenizedCounts.get(entry)
+                    : await getTokenCountAsync(entryChunk);
+                runningTokens += entryTokens;
+                acceptedSinceExact++;
+
+                if (!entry.ignoreBudget && runningTokens >= budget - (2 * acceptedSinceExact + 8)) {
+                    const exactTotal = textToScanTokens + (await getTokenCountAsync(newContent));
+                    if (exactTotal >= budget) {
+                        console.debug('[WI] --- BUDGET OVERFLOW CHECK ---');
+                        if (world_info_overflow_alert) {
+                            console.warn(`[WI] budget of ${budget} reached, stopping after ${allActivatedEntries.size} entries`);
+                            toastr.warning(`World info budget reached after ${allActivatedEntries.size} entries.`, 'World Info');
+                        } else {
+                            console.debug(`[WI] budget of ${budget} reached, stopping after ${allActivatedEntries.size} entries`);
+                        }
+                        token_budget_overflowed = true;
+                        continue;
                     }
-                    token_budget_overflowed = true;
+                    // Re-anchor additive running sum to the exact cumulative token count
+                    runningTokens = exactTotal;
+                    acceptedSinceExact = 0;
                 }
-                continue;
             }
 
             allActivatedEntries.set(`${entry.world}.${entry.uid}`, entry);

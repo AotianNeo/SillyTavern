@@ -185,7 +185,12 @@ class MessageFormatter {
         if (typeof fn !== 'function') throw new TypeError('MessageFormatter: hook must be a function');
         if (fn.constructor?.name === 'AsyncFunction') throw new TypeError(`MessageFormatter: hook registered for stage '${stage}' must be synchronous — async functions are not supported`);
         if (!this.#hooks.has(stage)) throw new RangeError(`MessageFormatter: unknown stage '${stage}'`);
-        this.#hooks.get(stage).push({ fn, order });
+        const bucket = this.#hooks.get(stage);
+        let insertIndex = bucket.length;
+        while (insertIndex > 0 && bucket[insertIndex - 1].order > order) {
+            insertIndex--;
+        }
+        bucket.splice(insertIndex, 0, { fn, order });
     }
 
     /**
@@ -202,8 +207,8 @@ class MessageFormatter {
         const bucket = this.#hooks.get(stage);
         if (!bucket?.length) return mes;
         const ctx = Object.freeze({ ...base, stage });
-        const sorted = bucket.slice().sort((a, b) => a.order - b.order);
-        for (const { fn } of sorted) {
+        for (let i = 0; i < bucket.length; i++) {
+            const { fn } = bucket[i];
             try {
                 const result = fn(mes, ctx);
                 if (typeof result !== 'string') {

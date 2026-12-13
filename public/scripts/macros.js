@@ -508,18 +508,51 @@ function getRandomReplaceMacro() {
     return { regex: randomPattern, replace: randomReplace };
 }
 
+const LEGACY_ANGLE_TAG_RE = /<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/i;
+const LEGACY_USER_TAG_RE = /<USER>/gi;
+const LEGACY_BOT_TAG_RE = /<BOT>/gi;
+const LEGACY_CHAR_TAG_RE = /<CHAR>/gi;
+const LEGACY_CHAR_IF_NOT_GROUP_TAG_RE = /<CHARIFNOTGROUP>/gi;
+const LEGACY_GROUP_TAG_RE = /<GROUP>/gi;
+const PICK_PATTERN_RE = /{{pick\s?::?([^}]+)}}/gi;
+
+const ENV_MACRO_REGEX_CACHE_MAX = 2048;
+/** @type {Map<string, RegExp>} */
+const envMacroRegexCache = new Map();
+
+/**
+ * Gets or compiles a cached case-insensitive global regex for a `{{varName}}` macro.
+ *
+ * @param {string} varName - The macro variable name.
+ * @returns {RegExp} The compiled regular expression.
+ */
+function getEnvMacroRegex(varName) {
+    let regex = envMacroRegexCache.get(varName);
+    if (regex) {
+        regex.lastIndex = 0;
+        return regex;
+    }
+
+    regex = new RegExp(`{{${escapeRegex(varName)}}}`, 'gi');
+    if (envMacroRegexCache.size >= ENV_MACRO_REGEX_CACHE_MAX) {
+        const oldestKey = envMacroRegexCache.keys().next().value;
+        envMacroRegexCache.delete(oldestKey);
+    }
+    envMacroRegexCache.set(varName, regex);
+    return regex;
+}
+
 /**
  * Returns a macro that picks a random item from a list with a consistent seed.
  * @param {string} rawContent The raw content of the string
  * @returns {Macro} The pick replace macro
  */
 function getPickReplaceMacro(rawContent) {
-    // We need to have a consistent chat hash, otherwise we'll lose rolls on chat file rename or branch switches
-    // No need to save metadata here - branching and renaming will implicitly do the save for us, and until then loading it like this is consistent
-    const chatIdHash = getChatIdHash();
-    const rawContentHash = getStringHash(rawContent);
+    /** @type {number|undefined} */
+    let chatIdHash;
+    /** @type {number|undefined} */
+    let rawContentHash;
 
-    const pickPattern = /{{pick\s?::?([^}]+)}}/gi;
     const pickReplace = (match, listString, offset) => {
         // Split on either double colons or comma. If comma is the separator, we are also trimming all items.
         const list = listString.includes('::')
@@ -529,6 +562,14 @@ function getPickReplaceMacro(rawContent) {
 
         if (list.length === 0) {
             return '';
+        }
+
+        // Compute chat and content hashes lazily only when {{pick}} actually matches
+        if (chatIdHash === undefined) {
+            // We need to have a consistent chat hash, otherwise we'll lose rolls on chat file rename or branch switches
+            // No need to save metadata here - branching and renaming will implicitly do the save for us, and until then loading it like this is consistent
+            chatIdHash = getChatIdHash();
+            rawContentHash = getStringHash(rawContent);
         }
 
         // We build a hash seed based on: unique chat file, raw content, and the placement inside this content
@@ -541,7 +582,7 @@ function getPickReplaceMacro(rawContent) {
         return list[randomIndex];
     };
 
-    return { regex: pickPattern, replace: pickReplace };
+    return { regex: PICK_PATTERN_RE, replace: pickReplace };
 }
 
 /**
@@ -599,6 +640,49 @@ function getOutletPrompt(key) {
     return value || '';
 }
 
+const DICE_ROLL_MACRO = getDiceRollMacro();
+
+/** @type {Macro[]} */
+const PRE_ENV_TRAILING_MACROS = [
+    { regex: /{{newline}}/gi, replace: () => '\n' },
+    { regex: /(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, replace: () => '' },
+    { regex: /{{noop}}/gi, replace: () => '' },
+    { regex: /{{input}}/gi, replace: () => String($('#send_textarea').val()) },
+];
+
+/** @type {Macro[]} */
+const POST_ENV_STATIC_MACROS = [
+    { regex: /{{maxPrompt}}/gi, replace: () => String(getMaxPromptTokens()) },
+    { regex: /{{maxPromptTokens}}/gi, replace: () => String(getMaxPromptTokens()) },
+    { regex: /{{maxContext}}/gi, replace: () => String(getMaxContextTokens()) },
+    { regex: /{{maxContextTokens}}/gi, replace: () => String(getMaxContextTokens()) },
+    { regex: /{{maxResponse}}/gi, replace: () => String(getMaxResponseTokens()) },
+    { regex: /{{maxResponseTokens}}/gi, replace: () => String(getMaxResponseTokens()) },
+    { regex: /{{lastMessage}}/gi, replace: () => getLastMessage() },
+    { regex: /{{lastMessageId}}/gi, replace: () => String(getLastMessageId() ?? '') },
+    { regex: /{{lastUserMessage}}/gi, replace: () => getLastUserMessage() },
+    { regex: /{{lastCharMessage}}/gi, replace: () => getLastCharMessage() },
+    { regex: /{{firstIncludedMessageId}}/gi, replace: () => String(getFirstIncludedMessageId() ?? '') },
+    { regex: /{{firstDisplayedMessageId}}/gi, replace: () => String(getFirstDisplayedMessageId() ?? '') },
+    { regex: /{{lastSwipeId}}/gi, replace: () => String(getLastSwipeId() ?? '') },
+    { regex: /{{currentSwipeId}}/gi, replace: () => String(getCurrentSwipeId() ?? '') },
+    { regex: /{{allChatRange}}/gi, replace: () => chat.length === 0 ? '' : `0-${chat.length - 1}` },
+    { regex: /{{reverse:(.+?)}}/gi, replace: (_, str) => Array.from(str).reverse().join('') },
+    { regex: /\{\{\/\/([\s\S]*?)\}\}/gm, replace: () => '' },
+    { regex: /{{time}}/gi, replace: () => moment().format('LT') },
+    { regex: /{{date}}/gi, replace: () => moment().format('LL') },
+    { regex: /{{weekday}}/gi, replace: () => moment().format('dddd') },
+    { regex: /{{isotime}}/gi, replace: () => moment().format('HH:mm') },
+    { regex: /{{isodate}}/gi, replace: () => moment().format('YYYY-MM-DD') },
+    { regex: /{{datetimeformat +([^}]*)}}/gi, replace: (_, format) => moment().format(format) },
+    { regex: /{{idle_duration}}/gi, replace: () => getTimeSinceLastMessage() },
+    { regex: /{{time_UTC([-+]\d+)}}/gi, replace: (_, offset) => moment().utc().utcOffset(parseInt(offset, 10)).format('LT') },
+    { regex: /{{outlet::(.+?)}}/gi, replace: (_, key) => getOutletPrompt(key.trim()) || '' },
+    getTimeDiffMacro(),
+    getBannedWordsMacro(),
+    getRandomReplaceMacro(),
+];
+
 /**
  * Substitutes {{macro}} parameters in a string.
  * @param {string} content - The string to substitute parameters in.
@@ -608,8 +692,12 @@ function getOutletPrompt(key) {
  * @returns {string} The string with substituted parameters.
  */
 export function evaluateMacros(content, env, postProcessFn) {
-    if (!content) {
+    if (typeof content !== 'string' || !content) {
         return '';
+    }
+
+    if (!content.includes('{{') && (!content.includes('<') || !LEGACY_ANGLE_TAG_RE.test(content))) {
+        return content;
     }
 
     postProcessFn = typeof postProcessFn === 'function' ? postProcessFn : (x => x);
@@ -618,80 +706,41 @@ export function evaluateMacros(content, env, postProcessFn) {
     /**
      * Built-ins running before the env variables
      * @type {Macro[]}
-     * */
+     */
     const preEnvMacros = [
         // Legacy non-curly macros
-        { regex: /<USER>/gi, replace: () => typeof env.user === 'function' ? env.user() : env.user },
-        { regex: /<BOT>/gi, replace: () => typeof env.char === 'function' ? env.char() : env.char },
-        { regex: /<CHAR>/gi, replace: () => typeof env.char === 'function' ? env.char() : env.char },
-        { regex: /<CHARIFNOTGROUP>/gi, replace: () => typeof env.group === 'function' ? env.group() : env.group },
-        { regex: /<GROUP>/gi, replace: () => typeof env.group === 'function' ? env.group() : env.group },
-        getDiceRollMacro(),
+        { regex: LEGACY_USER_TAG_RE, replace: () => typeof env.user === 'function' ? env.user() : env.user },
+        { regex: LEGACY_BOT_TAG_RE, replace: () => typeof env.char === 'function' ? env.char() : env.char },
+        { regex: LEGACY_CHAR_TAG_RE, replace: () => typeof env.char === 'function' ? env.char() : env.char },
+        { regex: LEGACY_CHAR_IF_NOT_GROUP_TAG_RE, replace: () => typeof env.group === 'function' ? env.group() : env.group },
+        { regex: LEGACY_GROUP_TAG_RE, replace: () => typeof env.group === 'function' ? env.group() : env.group },
+        DICE_ROLL_MACRO,
         ...getInstructMacros(env),
         ...getVariableMacros(),
-        { regex: /{{newline}}/gi, replace: () => '\n' },
-        { regex: /(?:\r?\n)*{{trim}}(?:\r?\n)*/gi, replace: () => '' },
-        { regex: /{{noop}}/gi, replace: () => '' },
-        { regex: /{{input}}/gi, replace: () => String($('#send_textarea').val()) },
-    ];
-
-    /**
-     * Built-ins running after the env variables
-     * @type {Macro[]}
-    */
-    const postEnvMacros = [
-        { regex: /{{maxPrompt}}/gi, replace: () => String(getMaxPromptTokens()) },
-        { regex: /{{maxPromptTokens}}/gi, replace: () => String(getMaxPromptTokens()) },
-        { regex: /{{maxContext}}/gi, replace: () => String(getMaxContextTokens()) },
-        { regex: /{{maxContextTokens}}/gi, replace: () => String(getMaxContextTokens()) },
-        { regex: /{{maxResponse}}/gi, replace: () => String(getMaxResponseTokens()) },
-        { regex: /{{maxResponseTokens}}/gi, replace: () => String(getMaxResponseTokens()) },
-        { regex: /{{lastMessage}}/gi, replace: () => getLastMessage() },
-        { regex: /{{lastMessageId}}/gi, replace: () => String(getLastMessageId() ?? '') },
-        { regex: /{{lastUserMessage}}/gi, replace: () => getLastUserMessage() },
-        { regex: /{{lastCharMessage}}/gi, replace: () => getLastCharMessage() },
-        { regex: /{{firstIncludedMessageId}}/gi, replace: () => String(getFirstIncludedMessageId() ?? '') },
-        { regex: /{{firstDisplayedMessageId}}/gi, replace: () => String(getFirstDisplayedMessageId() ?? '') },
-        { regex: /{{lastSwipeId}}/gi, replace: () => String(getLastSwipeId() ?? '') },
-        { regex: /{{currentSwipeId}}/gi, replace: () => String(getCurrentSwipeId() ?? '') },
-        { regex: /{{allChatRange}}/gi, replace: () => chat.length === 0 ? '' : `0-${chat.length - 1}` },
-        { regex: /{{reverse:(.+?)}}/gi, replace: (_, str) => Array.from(str).reverse().join('') },
-        { regex: /\{\{\/\/([\s\S]*?)\}\}/gm, replace: () => '' },
-        { regex: /{{time}}/gi, replace: () => moment().format('LT') },
-        { regex: /{{date}}/gi, replace: () => moment().format('LL') },
-        { regex: /{{weekday}}/gi, replace: () => moment().format('dddd') },
-        { regex: /{{isotime}}/gi, replace: () => moment().format('HH:mm') },
-        { regex: /{{isodate}}/gi, replace: () => moment().format('YYYY-MM-DD') },
-        { regex: /{{datetimeformat +([^}]*)}}/gi, replace: (_, format) => moment().format(format) },
-        { regex: /{{idle_duration}}/gi, replace: () => getTimeSinceLastMessage() },
-        { regex: /{{time_UTC([-+]\d+)}}/gi, replace: (_, offset) => moment().utc().utcOffset(parseInt(offset, 10)).format('LT') },
-        { regex: /{{outlet::(.+?)}}/gi, replace: (_, key) => getOutletPrompt(key.trim()) || '' },
-        getTimeDiffMacro(),
-        getBannedWordsMacro(),
-        getRandomReplaceMacro(),
-        getPickReplaceMacro(rawContent),
+        ...PRE_ENV_TRAILING_MACROS,
     ];
 
     // Add all registered macros to the env object
     MacrosParser.populateEnv(env);
-    const nonce = uuidv4();
+    /** @type {string|undefined} */
+    let nonce;
     const envMacros = [];
 
     // Substitute passed-in variables
     for (const varName in env) {
         if (!Object.hasOwn(env, varName)) continue;
 
-        const envRegex = new RegExp(`{{${escapeRegex(varName)}}}`, 'gi');
+        const envRegex = getEnvMacroRegex(varName);
         const envReplace = () => {
             const param = env[varName];
-            const value = MacrosParser.sanitizeMacroValue(typeof param === 'function' ? param(nonce) : param);
+            const value = MacrosParser.sanitizeMacroValue(typeof param === 'function' ? param(nonce ??= uuidv4()) : param);
             return value;
         };
 
         envMacros.push({ regex: envRegex, replace: envReplace });
     }
 
-    const macros = [...preEnvMacros, ...envMacros, ...postEnvMacros];
+    const macros = [...preEnvMacros, ...envMacros, ...POST_ENV_STATIC_MACROS, getPickReplaceMacro(rawContent)];
 
     for (const macro of macros) {
         // Stop if the content is empty
@@ -699,12 +748,17 @@ export function evaluateMacros(content, env, postProcessFn) {
             break;
         }
 
-        // Short-circuit if no curly braces are found
-        if (!macro.regex.source.startsWith('<') && !content.includes('{{')) {
+        // Skip legacy angle-bracket macros when no '<' is present, and short-circuit curly macros when no '{{' is present
+        if (macro.regex.source.startsWith('<')) {
+            if (!content.includes('<')) {
+                continue;
+            }
+        } else if (!content.includes('{{')) {
             break;
         }
 
         try {
+            macro.regex.lastIndex = 0;
             content = content.replace(macro.regex, (...args) => postProcessFn(macro.replace(...args)));
         } catch (e) {
             console.warn(`Macro content can't be replaced: ${macro.regex} in ${content}`, e);

@@ -113,6 +113,8 @@ export const send_on_enter_options = {
 
 export const persona_description_positions = _persona_description_positions;
 
+const rootStyle = getComputedStyle(document.documentElement);
+
 export const power_user = {
     charListGrid: false,
     tokenizer: tokenizers.BEST_MATCH,
@@ -156,16 +158,16 @@ export const power_user = {
     blur_strength: 10,
     shadow_width: 2,
 
-    main_text_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBodyColor').trim()}`,
-    italics_text_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeEmColor').trim()}`,
-    underline_text_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeUnderlineColor').trim()}`,
-    quote_text_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeQuoteColor').trim()}`,
-    blur_tint_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBlurTintColor').trim()}`,
-    chat_tint_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeChatTintColor').trim()}`,
-    user_mes_blur_tint_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeUserMesBlurTintColor').trim()}`,
-    bot_mes_blur_tint_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBotMesBlurTintColor').trim()}`,
-    shadow_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeShadowColor').trim()}`,
-    border_color: `${getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBorderColor').trim()}`,
+    main_text_color: `${rootStyle.getPropertyValue('--SmartThemeBodyColor').trim()}`,
+    italics_text_color: `${rootStyle.getPropertyValue('--SmartThemeEmColor').trim()}`,
+    underline_text_color: `${rootStyle.getPropertyValue('--SmartThemeUnderlineColor').trim()}`,
+    quote_text_color: `${rootStyle.getPropertyValue('--SmartThemeQuoteColor').trim()}`,
+    blur_tint_color: `${rootStyle.getPropertyValue('--SmartThemeBlurTintColor').trim()}`,
+    chat_tint_color: `${rootStyle.getPropertyValue('--SmartThemeChatTintColor').trim()}`,
+    user_mes_blur_tint_color: `${rootStyle.getPropertyValue('--SmartThemeUserMesBlurTintColor').trim()}`,
+    bot_mes_blur_tint_color: `${rootStyle.getPropertyValue('--SmartThemeBotMesBlurTintColor').trim()}`,
+    shadow_color: `${rootStyle.getPropertyValue('--SmartThemeShadowColor').trim()}`,
+    border_color: `${rootStyle.getPropertyValue('--SmartThemeBorderColor').trim()}`,
 
     custom_css: '',
     custom_css_enabled: true,
@@ -427,22 +429,15 @@ export function collapseNewlines(x) {
  * // and you HAVE to handle the cases where multiple pairs of asterisks exist in the same line
  * "^example * text* * harder problem *\n" // "^example *text* *harder problem*\n"
  */
-export function fixMarkdown(text, forDisplay) {
-    // Find pairs of formatting characters and capture the text in between them
-    const format = /([*_]{1,2})([\s\S]*?)\1/gm;
-    let matches = [];
-    let match;
-    while ((match = format.exec(text)) !== null) {
-        matches.push(match);
-    }
+const FIX_MARKDOWN_FORMAT_REGEX = /([*_]{1,2})([\s\S]*?)\1/gm;
+const FIX_MARKDOWN_SPACE_REGEX = /(\*|_)([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)|([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)(\*|_)/g;
+const FIX_MARKDOWN_CHARS_TO_CHECK = ['*', '"'];
 
-    // Iterate through the matches and replace adjacent spaces immediately beside formatting characters
-    let newText = text;
-    for (let i = matches.length - 1; i >= 0; i--) {
-        let matchText = matches[i][0];
-        let replacementText = matchText.replace(/(\*|_)([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)|([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)(\*|_)/g, '$1$4');
-        newText = newText.slice(0, matches[i].index) + replacementText + newText.slice(matches[i].index + matchText.length);
-    }
+export function fixMarkdown(text, forDisplay) {
+    // Find pairs of formatting characters and strip adjacent spaces immediately beside them in a single linear pass
+    let newText = text.replace(FIX_MARKDOWN_FORMAT_REGEX, (matchText) => {
+        return matchText.replace(FIX_MARKDOWN_SPACE_REGEX, '$1$4');
+    });
 
     // Don't auto-fix asterisks if this is a message clean-up procedure.
     // It botches the continue function. Apply this to display only.
@@ -455,8 +450,7 @@ export function fixMarkdown(text, forDisplay) {
     // Fix asterisks, and quotes that are not paired
     for (let index = 0; index < splitText.length; index++) {
         const line = splitText[index];
-        const charsToCheck = ['*', '"'];
-        for (const char of charsToCheck) {
+        for (const char of FIX_MARKDOWN_CHARS_TO_CHECK) {
             if (line.includes(char) && isOdd(countOccurrences(line, char))) {
                 splitText[index] = line.trimEnd() + char;
             }
@@ -1508,30 +1502,82 @@ export function applyPowerUserSettings() {
     switchSwipeNumAllMessages();
 }
 
+/**
+ * Cached result for `applyStylePins` so history paging (`showMoreMessages`) does not
+ * destroy/re-insert `<style>` tags or re-format `chat[0]` when unchanged.
+ * @type {{ chatId: string, mes: string, name: string, isSystem: boolean, isUser: boolean, pinStyles: boolean, hasStyleTags: boolean, pinsElement: HTMLDivElement | null } | null}
+ */
+let stylePinsCache = null;
+
+/**
+ * Invalidates the memoized style-pins state (called on chat change, message edit/swipe/delete, or preset/formatting changes).
+ */
+function invalidateStylePinsCache() {
+    stylePinsCache = null;
+}
+
 export function applyStylePins() {
     try {
-        const existingPins = document.querySelector('#chat > .style-pins');
-        if (existingPins) {
-            existingPins.remove();
-        }
+        const chatElement = document.getElementById('chat');
+        const existingPins = chatElement?.querySelector(':scope > .style-pins') ?? null;
 
         if (!power_user.pin_styles) {
+            if (existingPins) {
+                existingPins.remove();
+            }
+            stylePinsCache = null;
             return;
         }
 
         const firstDisplayed = getFirstDisplayedMessageId();
         if (firstDisplayed === 0 || !isFinite(firstDisplayed)) {
+            if (existingPins) {
+                existingPins.remove();
+            }
             return;
         }
 
-        const chatElement = document.getElementById('chat');
         if (!chatElement) {
             return;
         }
 
         const firstMessage = chat[0];
         if (!firstMessage) {
+            if (existingPins) {
+                existingPins.remove();
+            }
+            stylePinsCache = null;
             return;
+        }
+
+        const chatId = getCurrentChatId();
+        if (
+            stylePinsCache
+            && stylePinsCache.chatId === chatId
+            && stylePinsCache.mes === firstMessage.mes
+            && stylePinsCache.name === firstMessage.name
+            && stylePinsCache.isSystem === firstMessage.is_system
+            && stylePinsCache.isUser === firstMessage.is_user
+            && stylePinsCache.pinStyles === true
+        ) {
+            if (!stylePinsCache.hasStyleTags) {
+                if (existingPins) {
+                    existingPins.remove();
+                }
+                return;
+            }
+            if (existingPins && existingPins === stylePinsCache.pinsElement) {
+                return;
+            }
+            if (existingPins) {
+                existingPins.remove();
+            }
+            chatElement.prepend(stylePinsCache.pinsElement);
+            return;
+        }
+
+        if (existingPins) {
+            existingPins.remove();
         }
 
         const formattedMessage = messageFormatting(firstMessage.mes, firstMessage.name, firstMessage.is_system, firstMessage.is_user, 0, {}, false);
@@ -1540,6 +1586,16 @@ export function applyStylePins() {
 
         const styleTags = htmlElement.querySelectorAll('style');
         if (styleTags.length === 0) {
+            stylePinsCache = {
+                chatId,
+                mes: firstMessage.mes,
+                name: firstMessage.name,
+                isSystem: firstMessage.is_system,
+                isUser: firstMessage.is_user,
+                pinStyles: true,
+                hasStyleTags: false,
+                pinsElement: null,
+            };
             return;
         }
 
@@ -1547,6 +1603,17 @@ export function applyStylePins() {
         pinsElement.classList.add('style-pins');
         pinsElement.append(...Array.from(styleTags));
         chatElement.prepend(pinsElement);
+
+        stylePinsCache = {
+            chatId,
+            mes: firstMessage.mes,
+            name: firstMessage.name,
+            isSystem: firstMessage.is_system,
+            isUser: firstMessage.is_user,
+            pinStyles: true,
+            hasStyleTags: true,
+            pinsElement,
+        };
     } catch (error) {
         console.error('Error applying style pins:', error);
     }
@@ -2102,6 +2169,135 @@ async function loadContextSettings() {
 }
 
 
+const FUZZY_QUERY_LRU_MAX = 32;
+
+/**
+ * Persisted Fuse.js index cache keyed by search category.
+ * Validated by array ref/snapshot, length, boundary samples, keys ref, and mutation version.
+ * @type {Map<string, { fuse: any, dataRef: any[], dataSnapshot: any[] | null, length: number, first: any, mid: any, last: any, keysRef: any[], version: number, tagsLength: number, queryLru: Map<string, any> }>}
+ */
+const fuseIndexCache = new Map();
+
+/** @type {Map<string, number>} */
+const fuseIndexVersions = new Map();
+
+/**
+ * Invalidates persisted Fuse.js search indexes for a given category (or all categories if omitted).
+ * @param {string | null} [type=null] Fuzzy search category from `fuzzySearchCategories`, or null to clear all.
+ */
+export function invalidateFuzzySearchIndex(type = null) {
+    if (type) {
+        fuseIndexVersions.set(type, (fuseIndexVersions.get(type) ?? 0) + 1);
+        fuseIndexCache.delete(type);
+    } else {
+        for (const key of Object.values(fuzzySearchCategories)) {
+            fuseIndexVersions.set(key, (fuseIndexVersions.get(key) ?? 0) + 1);
+        }
+        for (const key of fuseIndexCache.keys()) {
+            fuseIndexVersions.set(key, (fuseIndexVersions.get(key) ?? 0) + 1);
+        }
+        fuseIndexCache.clear();
+    }
+}
+
+/**
+ * Stores a query result into a bounded LRU Map.
+ * @param {Map<string, any>} map Target LRU map
+ * @param {string} key Search query
+ * @param {any} value Search results
+ */
+function setBoundedLru(map, key, value) {
+    if (map.has(key)) {
+        map.delete(key);
+    } else if (map.size >= FUZZY_QUERY_LRU_MAX) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) {
+            map.delete(oldestKey);
+        }
+    }
+    map.set(key, value);
+}
+
+/**
+ * Checks whether a persisted Fuse index entry is still valid for the provided data and keys.
+ * @param {any} entry Cached index entry
+ * @param {any[]} data Source array being searched
+ * @param {any[]} keys Fuse keys configuration
+ * @param {number} version Current mutation version for this category
+ * @param {number} tagsLength Current tags array length (for tag-dependent categories)
+ * @param {boolean} allowShallowArrayMatch Allow reusing the index when a fresh wrapper array holds identical element references
+ * @returns {boolean}
+ */
+function isFuseCacheEntryValid(entry, data, keys, version, tagsLength, allowShallowArrayMatch) {
+    if (!entry || entry.version !== version || entry.keysRef !== keys || entry.length !== data.length || entry.tagsLength !== tagsLength) {
+        return false;
+    }
+
+    const len = data.length;
+    const first = len > 0 ? data[0] : null;
+    const mid = len > 0 ? data[len >> 1] : null;
+    const last = len > 0 ? data[len - 1] : null;
+
+    if (entry.first !== first || entry.mid !== mid || entry.last !== last) {
+        return false;
+    }
+
+    if (entry.dataRef === data) {
+        return true;
+    }
+
+    if (allowShallowArrayMatch && entry.dataSnapshot && entry.dataSnapshot.length === len) {
+        for (let i = 0; i < len; i++) {
+            if (entry.dataSnapshot[i] !== data[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
+
+const CHARACTER_FUZZY_KEYS = [
+    { name: 'data.name', weight: 20 },
+    { name: '#tags', weight: 10, getFn: (character) => getTagsList(character.avatar, false).map(x => x.name).join('||') },
+    { name: 'data.description', weight: 3 },
+    { name: 'data.mes_example', weight: 3 },
+    { name: 'data.scenario', weight: 2 },
+    { name: 'data.personality', weight: 2 },
+    { name: 'data.first_mes', weight: 2 },
+    { name: 'data.creator_notes', weight: 2 },
+    { name: 'data.creator', weight: 1 },
+    { name: 'data.tags', weight: 1 },
+    { name: 'data.alternate_greetings', weight: 1 },
+];
+
+const WORLD_INFO_FUZZY_KEYS = [
+    { name: 'key', weight: 20 },
+    { name: 'group', weight: 15 },
+    { name: 'comment', weight: 10 },
+    { name: 'keysecondary', weight: 10 },
+    { name: 'content', weight: 3 },
+    { name: 'uid', weight: 1 },
+    { name: 'automationId', weight: 1 },
+];
+
+const PERSONA_FUZZY_KEYS = [
+    { name: 'name', weight: 20 },
+    { name: 'description', weight: 3 },
+];
+
+const TAG_FUZZY_KEYS = [
+    { name: 'name', weight: 1 },
+];
+
+const GROUP_FUZZY_KEYS = [
+    { name: 'name', weight: 20 },
+    { name: 'members', weight: 15 },
+    { name: '#tags', weight: 10, getFn: (group) => getTagsList(group.id, false).map(x => x.name).join('||') },
+    { name: 'id', weight: 1 },
+];
+
 /**
  * Common function to perform fuzzy search with optional caching
  * @template T
@@ -2113,27 +2309,60 @@ async function loadContextSettings() {
  * @returns {import('fuse.js').FuseResult<T>[]} Results as items with their score
  */
 export function performFuzzySearch(type, data, keys, searchValue, fuzzySearchCaches = null) {
-    // Check cache if provided
-    if (fuzzySearchCaches) {
+    const version = fuseIndexVersions.get(type) ?? 0;
+    const trackTags = type === fuzzySearchCategories.characters || type === fuzzySearchCategories.groups;
+    const tagsLength = trackTags ? tags.length : -1;
+    const allowShallowArrayMatch = type === fuzzySearchCategories.worldInfo;
+
+    let indexEntry = fuseIndexCache.get(type);
+    const isIndexValid = isFuseCacheEntryValid(indexEntry, data, keys, version, tagsLength, allowShallowArrayMatch);
+
+    // Check caller-provided cache if the underlying data is still valid
+    if (isIndexValid && fuzzySearchCaches) {
         const cache = fuzzySearchCaches[type];
         if (cache?.resultMap.has(searchValue)) {
             return cache.resultMap.get(searchValue);
         }
     }
 
-    const fuse = new Fuse(data, {
-        keys: keys,
-        includeScore: true,
-        ignoreLocation: true,
-        useExtendedSearch: true,
-        threshold: 0.2,
-    });
+    if (!isIndexValid) {
+        const fuse = new Fuse(data, {
+            keys: keys,
+            includeScore: true,
+            ignoreLocation: true,
+            useExtendedSearch: true,
+            threshold: 0.2,
+        });
+        const len = data.length;
+        indexEntry = {
+            fuse,
+            dataRef: data,
+            dataSnapshot: allowShallowArrayMatch ? data.slice() : null,
+            length: len,
+            first: len > 0 ? data[0] : null,
+            mid: len > 0 ? data[len >> 1] : null,
+            last: len > 0 ? data[len - 1] : null,
+            keysRef: keys,
+            version,
+            tagsLength,
+            queryLru: new Map(),
+        };
+        fuseIndexCache.set(type, indexEntry);
+    }
 
-    const results = fuse.search(searchValue);
+    let results;
+    if (indexEntry.queryLru.has(searchValue)) {
+        results = indexEntry.queryLru.get(searchValue);
+        // Promote to most-recently-used
+        setBoundedLru(indexEntry.queryLru, searchValue, results);
+    } else {
+        results = indexEntry.fuse.search(searchValue);
+        setBoundedLru(indexEntry.queryLru, searchValue, results);
+    }
 
-    // Store in cache if provided
-    if (fuzzySearchCaches) {
-        fuzzySearchCaches[type].resultMap.set(searchValue, results);
+    // Store in caller cache (bounded LRU, max 32) if provided
+    if (fuzzySearchCaches && fuzzySearchCaches[type]?.resultMap) {
+        setBoundedLru(fuzzySearchCaches[type].resultMap, searchValue, results);
     }
     return results;
 }
@@ -2145,21 +2374,7 @@ export function performFuzzySearch(type, data, keys, searchValue, fuzzySearchCac
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'data.name', weight: 20 },
-        { name: '#tags', weight: 10, getFn: (character) => getTagsList(character.avatar).map(x => x.name).join('||') },
-        { name: 'data.description', weight: 3 },
-        { name: 'data.mes_example', weight: 3 },
-        { name: 'data.scenario', weight: 2 },
-        { name: 'data.personality', weight: 2 },
-        { name: 'data.first_mes', weight: 2 },
-        { name: 'data.creator_notes', weight: 2 },
-        { name: 'data.creator', weight: 1 },
-        { name: 'data.tags', weight: 1 },
-        { name: 'data.alternate_greetings', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.characters, characters, keys, searchValue, fuzzySearchCaches);
+    return performFuzzySearch(fuzzySearchCategories.characters, characters, CHARACTER_FUZZY_KEYS, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2170,17 +2385,7 @@ export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchWorldInfo(data, searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'key', weight: 20 },
-        { name: 'group', weight: 15 },
-        { name: 'comment', weight: 10 },
-        { name: 'keysecondary', weight: 10 },
-        { name: 'content', weight: 3 },
-        { name: 'uid', weight: 1 },
-        { name: 'automationId', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.worldInfo, data, keys, searchValue, fuzzySearchCaches);
+    return performFuzzySearch(fuzzySearchCategories.worldInfo, data, WORLD_INFO_FUZZY_KEYS, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2197,12 +2402,7 @@ export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null)
         description: power_user.persona_descriptions[x]?.description ?? '',
     }));
 
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'description', weight: 3 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.personas, mappedData, keys, searchValue, fuzzySearchCaches);
+    return performFuzzySearch(fuzzySearchCategories.personas, mappedData, PERSONA_FUZZY_KEYS, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2212,11 +2412,7 @@ export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null)
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'name', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.tags, tags, keys, searchValue, fuzzySearchCaches);
+    return performFuzzySearch(fuzzySearchCategories.tags, tags, TAG_FUZZY_KEYS, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2226,14 +2422,7 @@ export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'members', weight: 15 },
-        { name: '#tags', weight: 10, getFn: (group) => getTagsList(group.id).map(x => x.name).join('||') },
-        { name: 'id', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.groups, groups, keys, searchValue, fuzzySearchCaches);
+    return performFuzzySearch(fuzzySearchCategories.groups, groups, GROUP_FUZZY_KEYS, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -3295,6 +3484,7 @@ jQuery(() => {
 
     $('#markdown_escape_strings').on('input', function () {
         power_user.markdown_escape_strings = String($(this).val());
+        invalidateStylePinsCache();
         saveSettingsDebounced();
         reloadMarkdownProcessor();
     });
@@ -3624,6 +3814,7 @@ jQuery(() => {
 
     $('#auto_fix_generated_markdown').on('input', function () {
         power_user.auto_fix_generated_markdown = !!$(this).prop('checked');
+        invalidateStylePinsCache();
         reloadCurrentChat();
         saveSettingsDebounced();
     });
@@ -3885,6 +4076,7 @@ jQuery(() => {
 
     $('#encode_tags').on('input', async function () {
         power_user.encode_tags = !!$(this).prop('checked');
+        invalidateStylePinsCache();
         await reloadCurrentChat();
         saveSettingsDebounced();
     });
@@ -4059,12 +4251,14 @@ jQuery(() => {
 
     $('#forbid_external_media').on('input', function () {
         power_user.forbid_external_media = !!$(this).prop('checked');
+        invalidateStylePinsCache();
         saveSettingsDebounced();
         reloadCurrentChat();
     });
 
     $('#pin_styles').on('input', function () {
         power_user.pin_styles = !!$(this).prop('checked');
+        invalidateStylePinsCache();
         saveSettingsDebounced();
         applyStylePins();
     });
@@ -4129,6 +4323,36 @@ jQuery(() => {
     $(window).on('blur', function () {
         browser_has_focus = false;
     });
+
+    // Invalidate style pins memo on chat/message/preset changes
+    eventSource.on(event_types.CHAT_CHANGED, invalidateStylePinsCache);
+    eventSource.on(event_types.MESSAGE_EDITED, invalidateStylePinsCache);
+    eventSource.on(event_types.MESSAGE_SWIPED, invalidateStylePinsCache);
+    eventSource.on(event_types.MESSAGE_DELETED, invalidateStylePinsCache);
+    eventSource.on(event_types.MESSAGE_UPDATED, invalidateStylePinsCache);
+    eventSource.on(event_types.PRESET_CHANGED, invalidateStylePinsCache);
+    eventSource.on(event_types.OAI_PRESET_CHANGED_AFTER, invalidateStylePinsCache);
+
+    // Invalidate persisted Fuse.js indexes when underlying collections mutate
+    const invalidateCharactersIndex = () => invalidateFuzzySearchIndex(fuzzySearchCategories.characters);
+    const invalidateGroupsIndex = () => invalidateFuzzySearchIndex(fuzzySearchCategories.groups);
+    const invalidateWorldInfoIndex = () => invalidateFuzzySearchIndex(fuzzySearchCategories.worldInfo);
+    const invalidatePersonasIndex = () => invalidateFuzzySearchIndex(fuzzySearchCategories.personas);
+
+    eventSource.on(event_types.CHARACTER_EDITED, invalidateCharactersIndex);
+    eventSource.on(event_types.CHARACTER_DELETED, invalidateCharactersIndex);
+    eventSource.on(event_types.CHARACTER_DUPLICATED, invalidateCharactersIndex);
+    eventSource.on(event_types.CHARACTER_RENAMED, invalidateCharactersIndex);
+    eventSource.on(event_types.CHARACTER_PAGE_LOADED, invalidateCharactersIndex);
+    eventSource.on(event_types.GROUP_UPDATED, invalidateGroupsIndex);
+    eventSource.on(event_types.GROUP_CHAT_CREATED, invalidateGroupsIndex);
+    eventSource.on(event_types.GROUP_CHAT_DELETED, invalidateGroupsIndex);
+    eventSource.on(event_types.WORLDINFO_UPDATED, invalidateWorldInfoIndex);
+    eventSource.on(event_types.PERSONA_CREATED, invalidatePersonasIndex);
+    eventSource.on(event_types.PERSONA_UPDATED, invalidatePersonasIndex);
+    eventSource.on(event_types.PERSONA_RENAMED, invalidatePersonasIndex);
+    eventSource.on(event_types.PERSONA_DELETED, invalidatePersonasIndex);
+    eventSource.on(event_types.PERSONA_CHANGED, invalidatePersonasIndex);
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'custom-css',
