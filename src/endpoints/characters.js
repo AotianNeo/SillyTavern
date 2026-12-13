@@ -181,12 +181,10 @@ async function readCharacterData(inputFile, inputFormat = 'png', stat = undefine
         memoryCache.set(cacheKey, result);
     }
     if (useDiskCache) {
-        try {
-            const cache = await diskCache.instance();
-            await cache.setItem(cacheKey, result);
-        } catch (error) {
-            console.warn('Error while writing to disk cache:', error);
-        }
+        // Populate read-through disk cache asynchronously without blocking the character list response
+        void diskCache.instance()
+            .then(cache => cache.setItem(cacheKey, result))
+            .catch(error => console.warn('Error while writing to disk cache:', error));
     }
     return result;
 }

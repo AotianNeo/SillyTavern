@@ -153,6 +153,7 @@ export class DiskCache {
                     ttl: false,
                     forgiveParseErrors: true,
                     expiredInterval: 0,
+                    writeQueue: false,
                     // @ts-ignore
                     maxFileDescriptors: 100,
                 });
