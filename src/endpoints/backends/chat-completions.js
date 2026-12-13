@@ -25,8 +25,10 @@ import {
     POLLINATIONS_ENDPOINT,
 } from '../../constants.js';
 import {
+    attachClientAbort,
     forwardFetchResponse,
     getConfigValue,
+    isDebugLoggingEnabled,
     tryParse,
     uuidv4,
     mergeObjectWithYaml,
@@ -67,7 +69,7 @@ import {
     webTokenizers,
     getWebTokenizer,
 } from '../tokenizers.js';
-import { getVertexAIAuth, getProjectIdFromServiceAccount } from '../google.js';
+import { getVertexAIAuth } from '../google.js';
 import { getCookieSecret } from '../../users.js';
 import { fetchGoogleModels, GoogleModelsHttpError } from './google-models.js';
 import { addClientNameHeaders } from '../../additional-headers.js';
@@ -125,55 +127,85 @@ function getAffinityKey() {
     return affinityKey;
 }
 
+const OPENROUTER_CACHEABLE_TTL_MS = 30 * 60 * 1000;
+
 /**
- * Cache for cacheable (writing) OpenRouter model IDs.
- * @type {string[]}
+ * Cache for OpenRouter model prompt-cache support (stores both true and false with 30-min TTL).
+ * @type {Map<string, { value: boolean, expiresAt: number }>}
  */
-const openRouterCacheableModels = [];
+const openRouterCacheableModels = new Map();
+
+/**
+ * In-flight OpenRouter /models catalog fetch promise for deduplicating concurrent checks.
+ * @type {Promise<Map<string, boolean> | null> | null}
+ */
+let openRouterModelsFetchInFlight = null;
 
 /**
  * Checks if an OpenRouter model supports prompt cache writing.
- * Uses a cache to avoid repeated API calls.
+ * Caches both positive and negative results for 30 minutes and deduplicates concurrent API calls.
  * @param {string} modelId - The OpenRouter model ID
  * @returns {Promise<boolean>} `true` if the model supports writing cache
  */
 async function isOpenRouterModelCacheable(modelId) {
-    if (openRouterCacheableModels.includes(modelId)) {
-        return true;
+    const now = Date.now();
+    const cached = openRouterCacheableModels.get(modelId);
+    if (cached && cached.expiresAt > now) {
+        return cached.value;
     }
 
-    try {
-        const response = await fetch(`${API_OPENROUTER}/models`, {
-            method: 'GET',
-            headers: { 'Accept': 'application/json' },
-            signal: AbortSignal.timeout(5000),
-        });
+    if (!openRouterModelsFetchInFlight) {
+        openRouterModelsFetchInFlight = (async () => {
+            try {
+                const response = await fetch(`${API_OPENROUTER}/models`, {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' },
+                    signal: AbortSignal.timeout(5000),
+                });
 
-        if (!response.ok) {
-            console.warn(`OpenRouter models API returned ${response.status}: ${response.statusText}`);
-            return false;
-        }
+                if (!response.ok) {
+                    console.warn(`OpenRouter models API returned ${response.status}: ${response.statusText}`);
+                    return null;
+                }
 
-        /** @type {any} */
-        const data = await response.json();
+                /** @type {any} */
+                const data = await response.json();
 
-        if (!Array.isArray(data?.data)) {
-            console.warn('OpenRouter API response format unexpected');
-            return false;
-        }
+                if (!Array.isArray(data?.data)) {
+                    console.warn('OpenRouter API response format unexpected');
+                    return null;
+                }
 
-        const model = data.data.find(m => m.id === modelId);
-        const supportsCache = model?.pricing?.input_cache_write != null;
+                const expiresAt = Date.now() + OPENROUTER_CACHEABLE_TTL_MS;
+                const map = new Map();
+                for (const model of data.data) {
+                    if (model?.id) {
+                        const supportsCache = model?.pricing?.input_cache_write != null;
+                        map.set(model.id, supportsCache);
+                        openRouterCacheableModels.set(model.id, { value: supportsCache, expiresAt });
+                    }
+                }
+                return map;
+            } catch (error) {
+                console.warn(`Failed to check OpenRouter cache support for ${modelId}:`, error.message);
+                return null;
+            } finally {
+                openRouterModelsFetchInFlight = null;
+            }
+        })();
+    }
 
-        if (supportsCache) {
-            openRouterCacheableModels.push(modelId);
-        }
-
-        return supportsCache;
-    } catch (error) {
-        console.warn(`Failed to check OpenRouter cache support for ${modelId}:`, error.message);
+    const catalog = await openRouterModelsFetchInFlight;
+    if (!catalog) {
         return false;
     }
+
+    if (catalog.has(modelId)) {
+        return catalog.get(modelId);
+    }
+
+    openRouterCacheableModels.set(modelId, { value: false, expiresAt: Date.now() + OPENROUTER_CACHEABLE_TTL_MS });
+    return false;
 }
 
 /**
@@ -241,10 +273,7 @@ async function sendClaudeRequest(request, response) {
 
     try {
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
         const additionalHeaders = {};
         const betaHeaders = ['output-128k-2025-02-19', 'context-1m-2025-08-07'];
         const useTools = Array.isArray(request.body.tools) && request.body.tools.length > 0;
@@ -462,6 +491,7 @@ async function sendMakerSuiteRequest(request, response) {
 
     let authHeader;
     let authType;
+    let authProjectId = null;
 
     if (useVertexAi) {
         apiUrl = new URL(request.body.reverse_proxy || API_VERTEX_AI);
@@ -470,6 +500,7 @@ async function sendMakerSuiteRequest(request, response) {
             const auth = await getVertexAIAuth(request);
             authHeader = auth.authHeader;
             authType = auth.authType;
+            authProjectId = auth.projectId ?? null;
             console.debug(`Using Vertex AI authentication type: ${authType}`);
         } catch (error) {
             console.warn(`${apiName} authentication failed: ${error.message}`);
@@ -674,10 +705,7 @@ async function sendMakerSuiteRequest(request, response) {
 
     try {
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
 
         const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
         const responseType = (stream ? 'streamGenerateContent' : 'generateContent');
@@ -700,20 +728,10 @@ async function sendMakerSuiteRequest(request, response) {
                     ? `https://aiplatform.googleapis.com/v1/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${responseType}?key=${keyParam}${stream ? '&alt=sse' : ''}`
                     : `${baseUrl}/v1/publishers/google/models/${model}:${responseType}?key=${keyParam}${stream ? '&alt=sse' : ''}`;
             } else if (authType === 'full') {
-                // For Full mode (service account authentication), use project-specific URL
-                // Get project ID from Service Account JSON
-                const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, request.body.secret_id);
-                if (!serviceAccountJson) {
-                    console.warn('Vertex AI Service Account JSON is missing.');
-                    return response.status(400).send({ error: true });
-                }
-
-                let projectId;
-                try {
-                    const serviceAccount = JSON.parse(serviceAccountJson);
-                    projectId = getProjectIdFromServiceAccount(serviceAccount);
-                } catch (error) {
-                    console.error('Failed to extract project ID from Service Account JSON:', error);
+                // For Full mode (service account authentication), reuse projectId cached with the OAuth2 token
+                const projectId = authProjectId;
+                if (!projectId) {
+                    console.error('Failed to extract project ID from Service Account JSON.');
                     return response.status(400).send({ error: true });
                 }
                 const region = request.body.vertexai_region || 'us-central1';
@@ -774,7 +792,9 @@ async function sendMakerSuiteRequest(request, response) {
             const responseContent = candidates[0].content ?? candidates[0].output;
             const functionCall = (candidates?.[0]?.content?.parts ?? []).some(part => part.functionCall);
             const inlineData = (candidates?.[0]?.content?.parts ?? []).some(part => part.inlineData);
-            console.debug(`${apiName} response:`, util.inspect(generateResponseJson, { depth: 5, colors: true }));
+            if (isDebugLoggingEnabled()) {
+                console.debug(`${apiName} response:`, util.inspect(generateResponseJson, { depth: 5, colors: true }));
+            }
 
             const responseText = typeof responseContent === 'string' ? responseContent : responseContent?.parts?.filter(part => !part.thought)?.map(part => part.text)?.join('\n\n');
             if (!responseText && !functionCall && !inlineData) {
@@ -811,10 +831,7 @@ async function sendAI21Request(request, response) {
 
     const bodyParams = {};
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
     // Hack to support JSON schema
     if (request.body.json_schema) {
         bodyParams.response_format = {
@@ -893,10 +910,7 @@ async function sendMistralAIRequest(request, response) {
     try {
         const messages = convertMistralMessages(request.body.messages, getPromptNames(request));
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
 
         const requestBody = {
             'model': request.body.model,
@@ -974,10 +988,7 @@ async function sendMistralAIRequest(request, response) {
 async function sendCohereRequest(request, response) {
     const apiKey = readSecret(request.user.directories, SECRET_KEYS.COHERE, request.body.secret_id);
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     if (!apiKey) {
         console.warn('Cohere API key is missing.');
@@ -1081,10 +1092,7 @@ async function sendDeepSeekRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         let bodyParams = {};
@@ -1193,10 +1201,7 @@ async function sendXaiRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         let bodyParams = {};
@@ -1299,10 +1304,7 @@ async function sendAimlapiRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         let bodyParams = {};
@@ -1404,10 +1406,7 @@ async function sendElectronHubRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         let bodyParams = {};
@@ -1516,10 +1515,7 @@ async function sendChutesRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         let bodyParams = {};
@@ -1618,10 +1614,7 @@ async function sendMinimaxRequest(request, response) {
     }
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', function () {
-        controller.abort();
-    });
+    attachClientAbort(request, response, controller);
 
     try {
         // MiniMax does not allow consecutive messages with the same role.
@@ -1736,8 +1729,7 @@ async function sendAzureOpenAIRequest(request, response) {
         : undefined;
 
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', () => controller.abort());
+    attachClientAbort(request, response, controller);
 
     const config = {
         method: 'POST',
@@ -1901,7 +1893,9 @@ router.post('/status', async function (request, statusResponse) {
                         }
                     }
 
-                    console.debug('Available Fireworks models:', models.map(m => m.id));
+                    if (isDebugLoggingEnabled()) {
+                        console.debug('Available Fireworks models:', models.map(m => m.id));
+                    }
                     return statusResponse.send({ data: models });
                 } else {
                     console.warn('Fireworks models endpoint failed:', response.status, response.statusText);
@@ -2055,7 +2049,9 @@ router.post('/status', async function (request, statusResponse) {
                         ? data.result.map(model => ({ ...model, id: model.name }))
                         : [];
 
-                    console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
+                    if (isDebugLoggingEnabled()) {
+                        console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
+                    }
                     return statusResponse.send({ data: models });
                 } else {
                     console.warn('Cloudflare Workers AI models endpoint failed:', response.status, response.statusText);
@@ -2378,8 +2374,8 @@ router.post('/generate', async function (request, response) {
 
             const isClaude = /^anthropic\/claude/.test(request.body.model);
             const isGemini = /google\/gemini/.test(request.body.model);
-            const isCacheableGemini = isGemini && await isOpenRouterModelCacheable(request.body.model);
             const enableGeminiSystemPromptCache = getConfigValue('gemini.enableSystemPromptCache', false, 'boolean');
+            const isCacheableGemini = isGemini && enableGeminiSystemPromptCache && await isOpenRouterModelCacheable(request.body.model);
 
             if (Array.isArray(request.body.messages)) {
                 embedOpenRouterMedia(request.body.messages, { audio: true, video: true });
@@ -2650,10 +2646,7 @@ router.post('/generate', async function (request, response) {
             `${apiUrl}/chat/completions`;
 
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
 
         if (!isTextCompletion && Array.isArray(request.body.tools) && request.body.tools.length > 0) {
             bodyParams['tools'] = request.body.tools;
@@ -2707,7 +2700,9 @@ router.post('/generate', async function (request, response) {
             redirect: customAuth?.redirect,
         };
 
-        console.debug('Chat Completion request:', redactCustomKey(customAuth, requestBody));
+        if (isDebugLoggingEnabled()) {
+            console.debug('Chat Completion request:', redactCustomKey(customAuth, requestBody));
+        }
 
         const fetchResponse = await fetch(endpointUrl, config);
 
@@ -2719,7 +2714,9 @@ router.post('/generate', async function (request, response) {
         if (fetchResponse.ok) {
             /** @type {any} */
             const json = await fetchResponse.json();
-            console.debug('Chat Completion response:', redactCustomKey(customAuth, json));
+            if (isDebugLoggingEnabled()) {
+                console.debug('Chat Completion response:', redactCustomKey(customAuth, json));
+            }
             return response.send(json);
         } else {
             const responseText = await fetchResponse.text();

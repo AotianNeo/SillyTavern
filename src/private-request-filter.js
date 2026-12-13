@@ -12,31 +12,44 @@ import { filterValidIpPatterns } from './express-common.js';
 
 const LOG_HEADER = '[Private Request Filter]';
 
-/** @type {import('ip-matching').IPMatch[]} */
-const privateIpRanges = [
+const PRIVATE_IP_CIDRS = [
     // "This host on this network", reaches the local machine on most systems (IPv4)
-    ipMatch.getMatch('0.0.0.0/8'),
+    '0.0.0.0/8',
     // Loopback (IPv4)
-    ipMatch.getMatch('127.0.0.0/8'),
+    '127.0.0.0/8',
     // Class A private network
-    ipMatch.getMatch('10.0.0.0/8'),
+    '10.0.0.0/8',
     // Class B private network
-    ipMatch.getMatch('172.16.0.0/12'),
+    '172.16.0.0/12',
     // Class C private network
-    ipMatch.getMatch('192.168.0.0/16'),
+    '192.168.0.0/16',
     // Link-local address (IPv4)
-    ipMatch.getMatch('169.254.0.0/16'),
+    '169.254.0.0/16',
     // Shared address space, used by carrier-grade NAT and overlay networks
-    ipMatch.getMatch('100.64.0.0/10'),
+    '100.64.0.0/10',
     // Unspecified address, reaches the local machine on most systems (IPv6)
-    ipMatch.getMatch('::/128'),
+    '::/128',
     // Loopback (IPv6)
-    ipMatch.getMatch('::1/128'),
+    '::1/128',
     // Unique local address (IPv6)
-    ipMatch.getMatch('fc00::/7'),
+    'fc00::/7',
     // Link-local address (IPv6)
-    ipMatch.getMatch('fe80::/10'),
+    'fe80::/10',
 ];
+
+/** @type {import('ip-matching').IPMatch[] | null} */
+let privateIpRanges = null;
+
+/**
+ * Lazily builds and caches the compiled private IP range matchers.
+ * @returns {import('ip-matching').IPMatch[]} Compiled private IP matchers
+ */
+function getPrivateIpRanges() {
+    if (!privateIpRanges) {
+        privateIpRanges = PRIVATE_IP_CIDRS.map(cidr => ipMatch.getMatch(cidr));
+    }
+    return privateIpRanges;
+}
 
 /**
  * Gets the address that a connection to the given IP address ends up at.
@@ -108,6 +121,7 @@ class PrivateRequestAgent extends Agent {
 
         const logEntryWarning = (entry, message) => `${color.red('Warning')}: Ignoring invalid private whitelist entry ${color.yellow(entry)} - ${message}`;
         const whitelistArray = Array.isArray(options.privateAddressWhitelist) ? options.privateAddressWhitelist : [];
+        getPrivateIpRanges();
         this.privateAddressWhitelist = Object.freeze(filterValidIpPatterns(whitelistArray, logEntryWarning).map(pattern => ipMatch.getMatch(pattern)));
         this.allowUnresolvedHosts = options.allowUnresolvedHosts;
         this.logBlocked = options.logBlocked;
@@ -120,7 +134,7 @@ class PrivateRequestAgent extends Agent {
      * @returns {boolean} Whether the given address is a private IP address.
      */
     #isPrivateIp(address) {
-        return privateIpRanges.some(range => range.matches(address));
+        return getPrivateIpRanges().some(range => range.matches(address));
     }
 
     /**

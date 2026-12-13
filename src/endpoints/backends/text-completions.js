@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import fetch from 'node-fetch';
 import express from 'express';
 import _ from 'lodash';
@@ -13,59 +14,151 @@ import {
     FEATHERLESS_KEYS,
     OPENAI_KEYS,
 } from '../../constants.js';
-import { forwardFetchResponse, trimV1, getConfigValue } from '../../util.js';
+import * as util from '../../util.js';
 import { setAdditionalHeaders } from '../../additional-headers.js';
 import { createHash } from 'node:crypto';
+
+const { forwardFetchResponse, trimV1, getConfigValue } = util;
+
+const isDebugLoggingEnabled = typeof util.isDebugLoggingEnabled === 'function'
+    ? util.isDebugLoggingEnabled
+    : () => true;
+
+const attachClientAbort = typeof util.attachClientAbort === 'function'
+    ? util.attachClientAbort
+    : (_request, response, controller, onAbort = null) => {
+        const handleClose = () => {
+            response.off('finish', handleFinish);
+            if (!response.writableEnded) {
+                if (typeof onAbort === 'function') {
+                    Promise.resolve().then(onAbort).catch(() => { });
+                }
+                controller.abort();
+            }
+        };
+        const handleFinish = () => {
+            response.off('close', handleClose);
+        };
+        response.once('close', handleClose);
+        response.once('finish', handleFinish);
+    };
 
 export const router = express.Router();
 
 /**
  * Special boy's steaming routine. Wrap this abomination into proper SSE stream.
  * @param {import('node-fetch').Response} jsonStream JSON stream
- * @param {import('express').Request} request Express request
+ * @param {import('express').Request} _request Express request
  * @param {import('express').Response} response Express response
  * @returns {Promise<any>} Nothing valuable
  */
-async function parseOllamaStream(jsonStream, request, response) {
+async function parseOllamaStream(jsonStream, _request, response) {
     try {
+        if (!jsonStream.ok) {
+            await forwardFetchResponse(jsonStream, response);
+            return;
+        }
+
         if (!jsonStream.body) {
             throw new Error('No body in the response');
         }
 
-        let partialData = '';
-        jsonStream.body.on('data', (data) => {
-            const chunk = data.toString();
-            partialData += chunk;
-            while (true) {
-                let json;
-                try {
-                    json = JSON.parse(partialData);
-                } catch (e) {
-                    break;
-                }
+        if (!response.headersSent) {
+            response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            response.setHeader('Cache-Control', 'no-cache, no-transform');
+            response.setHeader('X-Accel-Buffering', 'no');
+            response.socket?.setNoDelay?.(true);
+            response.flushHeaders?.();
+        }
+
+        const decoder = new StringDecoder('utf8');
+        let buffer = '';
+
+        const emitLine = (rawLine) => {
+            const line = rawLine.trim();
+            if (!line) {
+                return;
+            }
+            try {
+                const json = JSON.parse(line);
                 const text = json.response || '';
                 const thinking = json.thinking || '';
                 const chunk = { choices: [{ text, thinking }] };
-                response.write(`data: ${JSON.stringify(chunk)}\n\n`);
-                partialData = '';
+                if (!response.writableEnded && !response.destroyed) {
+                    response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+                }
+            } catch (parseError) {
+                console.warn('Failed to parse Ollama stream line:', parseError.message);
             }
-        });
+        };
 
-        request.socket.on('close', function () {
-            if (jsonStream.body instanceof Readable) jsonStream.body.destroy();
-            response.end();
-        });
+        await new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                response.off('close', onClose);
+                resolve();
+            };
 
-        jsonStream.body.on('end', () => {
-            console.info('Streaming request finished');
-            response.write('data: [DONE]\n\n');
-            response.end();
+            const onClose = () => {
+                if (!response.writableEnded && jsonStream.body instanceof Readable && !jsonStream.body.destroyed) {
+                    jsonStream.body.destroy();
+                }
+                finish();
+            };
+
+            response.once('close', onClose);
+
+            jsonStream.body.on('data', (data) => {
+                buffer += typeof data === 'string' ? data : decoder.write(data);
+                let lineStart = 0;
+                let newlineIndex = buffer.indexOf('\n');
+                while (newlineIndex !== -1) {
+                    emitLine(buffer.slice(lineStart, newlineIndex));
+                    lineStart = newlineIndex + 1;
+                    newlineIndex = buffer.indexOf('\n', lineStart);
+                }
+                if (lineStart > 0) {
+                    buffer = buffer.slice(lineStart);
+                }
+            });
+
+            jsonStream.body.on('end', () => {
+                buffer += decoder.end();
+                if (buffer) {
+                    emitLine(buffer);
+                    buffer = '';
+                }
+                console.info('Streaming request finished');
+                if (!response.writableEnded && !response.destroyed) {
+                    response.write('data: [DONE]\n\n');
+                    response.end();
+                }
+                finish();
+            });
+
+            jsonStream.body.on('error', (streamError) => {
+                const code = streamError?.code;
+                const name = streamError?.name;
+                if (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ECONNRESET' || name === 'AbortError') {
+                    console.debug('Ollama streaming response closed:', code || name);
+                } else {
+                    console.error('Error reading Ollama streaming response:', streamError);
+                }
+                if (!response.writableEnded && !response.destroyed) {
+                    response.end();
+                }
+                finish();
+            });
         });
     } catch (error) {
         console.error('Error forwarding streaming response:', error);
         if (!response.headersSent) {
             return response.status(500).send({ error: true });
-        } else {
+        } else if (!response.writableEnded) {
             return response.end();
         }
     }
@@ -261,7 +354,9 @@ router.post('/props', async function (request, response) {
             props.chat_template = props.chat_template.slice(0, -1) + '\n';
         }
         props.chat_template_hash = createHash('sha256').update(props.chat_template).digest('hex');
-        console.debug(`Model properties: ${JSON.stringify(props)}`);
+        if (isDebugLoggingEnabled()) {
+            console.debug(`Model properties: ${JSON.stringify(props)}`);
+        }
         return response.send(props);
     } catch (error) {
         console.error(error);
@@ -278,22 +373,22 @@ router.post('/generate', async function (request, response) {
         }
 
         const apiType = request.body.api_type;
+        const isStream = Boolean(request.body.stream);
         const baseUrl = request.body.api_server;
-        console.debug(request.body);
+        if (isDebugLoggingEnabled()) {
+            console.debug(request.body);
+        }
 
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', async function () {
-            if (request.body.api_type === TEXTGEN_TYPES.KOBOLDCPP && !response.writableEnded) {
+        attachClientAbort(request, response, controller, async () => {
+            if (apiType === TEXTGEN_TYPES.KOBOLDCPP) {
                 await abortKoboldCppRequest(request, trimV1(baseUrl));
             }
-
-            controller.abort();
         });
 
         let url = trimV1(baseUrl);
 
-        switch (request.body.api_type) {
+        switch (apiType) {
             case TEXTGEN_TYPES.GENERIC:
             case TEXTGEN_TYPES.VLLM:
             case TEXTGEN_TYPES.FEATHERLESS:
@@ -325,7 +420,7 @@ router.post('/generate', async function (request, response) {
 
         const args = {
             method: 'POST',
-            body: JSON.stringify(request.body),
+            body: '',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
             timeout: 0,
@@ -333,32 +428,18 @@ router.post('/generate', async function (request, response) {
 
         setAdditionalHeaders(request, args, baseUrl);
 
-        if (request.body.api_type === TEXTGEN_TYPES.TOGETHERAI) {
-            request.body = _.pickBy(request.body, (_, key) => TOGETHERAI_KEYS.includes(key));
-            args.body = JSON.stringify(request.body);
-        }
+        let payload = request.body;
 
-        if (request.body.api_type === TEXTGEN_TYPES.INFERMATICAI) {
-            request.body = _.pickBy(request.body, (_, key) => INFERMATICAI_KEYS.includes(key));
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.FEATHERLESS) {
-            request.body = _.pickBy(request.body, (_, key) => FEATHERLESS_KEYS.includes(key));
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.DREAMGEN) {
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.GENERIC) {
-            request.body = _.pickBy(request.body, (_, key) => OPENAI_KEYS.includes(key));
-            if (Array.isArray(request.body.stop)) { request.body.stop = request.body.stop.slice(0, 4); }
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.OPENROUTER) {
+        if (apiType === TEXTGEN_TYPES.TOGETHERAI) {
+            payload = _.pickBy(request.body, (_, key) => TOGETHERAI_KEYS.includes(key));
+        } else if (apiType === TEXTGEN_TYPES.INFERMATICAI) {
+            payload = _.pickBy(request.body, (_, key) => INFERMATICAI_KEYS.includes(key));
+        } else if (apiType === TEXTGEN_TYPES.FEATHERLESS) {
+            payload = _.pickBy(request.body, (_, key) => FEATHERLESS_KEYS.includes(key));
+        } else if (apiType === TEXTGEN_TYPES.GENERIC) {
+            payload = _.pickBy(request.body, (_, key) => OPENAI_KEYS.includes(key));
+            if (Array.isArray(payload.stop)) { payload.stop = payload.stop.slice(0, 4); }
+        } else if (apiType === TEXTGEN_TYPES.OPENROUTER) {
             if (Array.isArray(request.body.provider) && request.body.provider.length > 0) {
                 request.body.provider = {
                     allow_fallbacks: request.body.allow_fallbacks ?? true,
@@ -373,35 +454,31 @@ router.post('/generate', async function (request, response) {
                 request.body.provider.quantizations = request.body.quantizations;
             }
 
-            request.body = _.pickBy(request.body, (_, key) => OPENROUTER_KEYS.includes(key));
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.VLLM) {
-            request.body = _.pickBy(request.body, (_, key) => VLLM_KEYS.includes(key));
-            args.body = JSON.stringify(request.body);
-        }
-
-        if (request.body.api_type === TEXTGEN_TYPES.OLLAMA) {
+            payload = _.pickBy(request.body, (_, key) => OPENROUTER_KEYS.includes(key));
+        } else if (apiType === TEXTGEN_TYPES.VLLM) {
+            payload = _.pickBy(request.body, (_, key) => VLLM_KEYS.includes(key));
+        } else if (apiType === TEXTGEN_TYPES.OLLAMA) {
             const keepAlive = Number(getConfigValue('ollama.keepAlive', -1, 'number'));
             const numBatch = Number(getConfigValue('ollama.batchSize', -1, 'number'));
             if (numBatch > 0) {
                 request.body.num_batch = numBatch;
             }
-            args.body = JSON.stringify({
+            payload = {
                 model: request.body.model,
                 prompt: request.body.prompt,
                 stream: request.body.stream ?? false,
                 keep_alive: keepAlive,
                 raw: true,
                 options: _.pickBy(request.body, (_, key) => OLLAMA_KEYS.includes(key)),
-            });
+            };
         }
 
-        if (request.body.api_type === TEXTGEN_TYPES.OLLAMA && request.body.stream) {
+        args.body = JSON.stringify(payload);
+
+        if (apiType === TEXTGEN_TYPES.OLLAMA && isStream) {
             const stream = await fetch(url, args);
-            parseOllamaStream(stream, request, response);
-        } else if (request.body.stream) {
+            await parseOllamaStream(stream, request, response);
+        } else if (isStream) {
             const completionsStream = await fetch(url, args);
             // Pipe remote SSE stream to Express response
             await forwardFetchResponse(completionsStream, response);

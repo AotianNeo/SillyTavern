@@ -5,7 +5,7 @@ import express from 'express';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { getIpAddress, retryAfter } from '../express-common.js';
 import { color, Cache, getConfigValue } from '../util.js';
-import { KEY_PREFIX, getUserAvatar, toKey, getPasswordHash, getPasswordSalt, getAccountVersion } from '../users.js';
+import { KEY_PREFIX, getUserAvatar, toKey, getPasswordHash, getPasswordSalt, getAccountVersion, invalidateUserCache } from '../users.js';
 
 const DISCREET_LOGIN = getConfigValue('enableDiscreetLogin', false, 'boolean');
 const PREFER_REAL_IP_HEADER = getConfigValue('rateLimiting.preferRealIpHeader', false, 'boolean');
@@ -186,10 +186,12 @@ router.post('/recover-step2', async (request, response) => {
             user.password = getPasswordHash(request.body.newPassword, salt);
             user.salt = salt;
             await storage.setItem(toKey(user.handle), user);
+            invalidateUserCache(user.handle);
         } else {
             user.password = '';
             user.salt = '';
             await storage.setItem(toKey(user.handle), user);
+            invalidateUserCache(user.handle);
         }
 
         if (request.session && request.session.handle === user.handle) {

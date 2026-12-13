@@ -9,10 +9,17 @@ import lodash from 'lodash';
 
 import { readSecret, SECRET_KEYS } from './secrets.js';
 import { GEMINI_SAFETY, VERTEX_SAFETY } from '../constants.js';
-import { delay, getConfigValue, trimTrailingSlash } from '../util.js';
+import { attachClientAbort, delay, getConfigValue, trimTrailingSlash } from '../util.js';
 
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 const API_VERTEX_AI = 'https://us-central1-aiplatform.googleapis.com';
+
+const VERTEX_TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+const VERTEX_DEFAULT_TOKEN_TTL_MS = 3600 * 1000;
+/** @type {Map<string, { token: string, projectId: string | null, expiresAt: number }>} */
+const vertexTokenCache = new Map();
+/** @type {Map<string, Promise<{ token: string, projectId: string | null, expiresAt: number }>>} */
+const vertexTokenInFlight = new Map();
 
 function createWavHeader(dataSize, sampleRate, numChannels = 1, bitsPerSample = 16) {
     const header = Buffer.alloc(44);
@@ -37,6 +44,75 @@ function createCompleteWavFile(pcmData, sampleRate) {
     return Buffer.concat([header, pcmData]);
 }
 
+/**
+ * Exchanges a signed JWT for an OAuth2 access token and expiry timestamp.
+ * @param {string} jwtToken Signed RS256 JWT assertion
+ * @returns {Promise<{ accessToken: string, expiresAt: number }>}
+ */
+async function fetchAccessTokenWithExpiry(jwtToken) {
+    const response = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion: jwtToken,
+        }),
+    });
+
+    if (!response.ok) {
+        const error = await response.text();
+        throw new Error(`Failed to get access token: ${error}`);
+    }
+
+    /** @type {any} */
+    const data = await response.json();
+    const expiresInSec = Number(data.expires_in);
+    const ttlMs = Number.isFinite(expiresInSec) && expiresInSec > 0
+        ? expiresInSec * 1000
+        : VERTEX_DEFAULT_TOKEN_TTL_MS;
+    return {
+        accessToken: data.access_token,
+        expiresAt: Date.now() + ttlMs,
+    };
+}
+
+/**
+ * Returns a cached OAuth2 access token and projectId for a Vertex AI service account JSON,
+ * refreshing 5 minutes prior to expiry and deduplicating concurrent token exchanges.
+ * @param {string} serviceAccountJson Raw service account JSON string
+ * @returns {Promise<{ token: string, projectId: string | null, expiresAt: number }>}
+ */
+async function getCachedVertexServiceAccountToken(serviceAccountJson) {
+    const cacheKey = crypto.createHash('sha256').update(serviceAccountJson).digest('hex');
+    const now = Date.now();
+    const cached = vertexTokenCache.get(cacheKey);
+    if (cached && cached.expiresAt - VERTEX_TOKEN_REFRESH_MARGIN_MS > now) {
+        return cached;
+    }
+
+    const inFlight = vertexTokenInFlight.get(cacheKey);
+    if (inFlight) {
+        return await inFlight;
+    }
+
+    const refreshPromise = (async () => {
+        const serviceAccount = JSON.parse(serviceAccountJson);
+        const projectId = typeof serviceAccount?.project_id === 'string' && serviceAccount.project_id
+            ? serviceAccount.project_id
+            : null;
+        const jwtToken = await generateJWTToken(serviceAccount);
+        const { accessToken, expiresAt } = await fetchAccessTokenWithExpiry(jwtToken);
+        const entry = { token: accessToken, projectId, expiresAt };
+        vertexTokenCache.set(cacheKey, entry);
+        return entry;
+    })().finally(() => {
+        vertexTokenInFlight.delete(cacheKey);
+    });
+
+    vertexTokenInFlight.set(cacheKey, refreshPromise);
+    return await refreshPromise;
+}
+
 // Vertex AI authentication helper functions
 export async function getVertexAIAuth(request) {
     const authMode = request.body.vertexai_auth_mode || 'express';
@@ -49,7 +125,7 @@ export async function getVertexAIAuth(request) {
     }
 
     if (authMode === 'express') {
-        const apiKey = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI);
+        const apiKey = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI, request.body.secret_id);
         if (apiKey) {
             return {
                 authHeader: `Bearer ${apiKey}`,
@@ -59,16 +135,15 @@ export async function getVertexAIAuth(request) {
         throw new Error('API key is required for Vertex AI Express mode');
     } else if (authMode === 'full') {
         // Get service account JSON from backend storage
-        const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+        const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, request.body.secret_id);
 
         if (serviceAccountJson) {
             try {
-                const serviceAccount = JSON.parse(serviceAccountJson);
-                const jwtToken = await generateJWTToken(serviceAccount);
-                const accessToken = await getAccessToken(jwtToken);
+                const { token, projectId } = await getCachedVertexServiceAccountToken(serviceAccountJson);
                 return {
-                    authHeader: `Bearer ${accessToken}`,
+                    authHeader: `Bearer ${token}`,
                     authType: 'full',
+                    projectId,
                 };
             } catch (error) {
                 console.error('Failed to authenticate with service account:', error);
@@ -116,23 +191,8 @@ export async function generateJWTToken(serviceAccount) {
 }
 
 export async function getAccessToken(jwtToken) {
-    const response = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-            assertion: jwtToken,
-        }),
-    });
-
-    if (!response.ok) {
-        const error = await response.text();
-        throw new Error(`Failed to get access token: ${error}`);
-    }
-
-    /** @type {any} */
-    const data = await response.json();
-    return data.access_token;
+    const { accessToken } = await fetchAccessTokenWithExpiry(jwtToken);
+    return accessToken;
 }
 
 /**
@@ -175,7 +235,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
 
     if (useVertexAi) {
         // Get authentication for Vertex AI
-        const { authHeader, authType } = await getVertexAIAuth(request);
+        const { authHeader, authType, projectId: cachedProjectId } = await getVertexAIAuth(request);
 
         if (authType === 'express') {
             // Express mode: use API key parameter
@@ -190,17 +250,8 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
             headers['x-goog-api-key'] = keyParam;
         } else if (authType === 'full') {
             // Full mode: use project-specific URL with Authorization header
-            // Get project ID from Service Account JSON
-            const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
-            if (!serviceAccountJson) {
-                throw new Error('Vertex AI Service Account JSON is missing.');
-            }
-
-            let projectId;
-            try {
-                const serviceAccount = JSON.parse(serviceAccountJson);
-                projectId = getProjectIdFromServiceAccount(serviceAccount);
-            } catch (error) {
+            const projectId = cachedProjectId;
+            if (!projectId) {
                 throw new Error('Failed to extract project ID from Service Account JSON.');
             }
             // Handle global region differently - no region prefix in hostname
@@ -498,10 +549,7 @@ router.post('/generate-image', async (request, response) => {
 router.post('/generate-video', async (request, response) => {
     try {
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
 
         const model = request.body.model || 'veo-3.1-generate-preview';
         const { url, headers, apiName, baseUrl } = await getGoogleApiConfig(request, model, 'predictLongRunning');

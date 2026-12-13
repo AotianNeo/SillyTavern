@@ -18,7 +18,7 @@ import ipMatching from 'ip-matching';
 import { USER_DIRECTORY_TEMPLATE, DEFAULT_USER, PUBLIC_DIRECTORIES, SETTINGS_FILE, UPLOADS_DIRECTORY } from './constants.js';
 import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache, isPathUnderParent, setPermissionsSync } from './util.js';
 import { allowKeysExposure, readSecret, writeSecret, SECRETS_FILE } from './endpoints/secrets.js';
-import { getContentOfType } from './endpoints/content-manager.js';
+import { getContentOfType } from './content-seeder.js';
 import { serverDirectory } from './server-directory.js';
 import { extensionsEnabledFeatureGuard, filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 
@@ -38,6 +38,51 @@ const TRUSTED_PROXIES = filterValidIpPatterns(getConfigValue('sso.trustedProxies
 const DIRECTORIES_CACHE = new Map();
 const PUBLIC_USER_AVATAR = '/img/default-user.png';
 const COOKIE_SECRET_PATH = 'cookie-secret.txt';
+
+const USER_CACHE_TTL_MS = 5000;
+/** @type {{ handles: string[], fetchedAt: number } | null} */
+let cachedUserHandles = null;
+/** @type {Map<string, { user: User, version: string, fetchedAt: number }>} */
+const userRecordCache = new Map();
+
+/**
+ * Invalidates in-memory user handle and user record caches.
+ * Must be called after mutating user records in node-persist storage.
+ * @param {string} [handle] Optional user handle to evict; evicts all records if omitted
+ */
+export function invalidateUserCache(handle) {
+    cachedUserHandles = null;
+    if (handle) {
+        userRecordCache.delete(handle);
+    } else {
+        userRecordCache.clear();
+    }
+}
+
+/**
+ * Retrieves a user record and precomputed account version from the short-TTL cache,
+ * falling back to node-persist storage on miss or expiry (to detect out-of-process updates).
+ * @param {string} handle User handle
+ * @returns {Promise<{ user: User, version: string } | null>}
+ */
+async function getCachedUserRecord(handle) {
+    const now = Date.now();
+    const cached = userRecordCache.get(handle);
+    if (cached && (now - cached.fetchedAt) < USER_CACHE_TTL_MS) {
+        return { user: { ...cached.user }, version: cached.version };
+    }
+
+    /** @type {User | undefined} */
+    const user = await storage.getItem(toKey(handle));
+    if (!user) {
+        userRecordCache.delete(handle);
+        return null;
+    }
+
+    const version = getAccountVersion(user);
+    userRecordCache.set(handle, { user: { ...user }, version, fetchedAt: now });
+    return { user: { ...user }, version };
+}
 
 const STORAGE_KEYS = {
     csrfSecret: 'csrfSecret',
@@ -557,6 +602,7 @@ export function toAvatarKey(handle) {
  */
 export async function initUserStorage(dataRoot) {
     console.log('Using data root:', color.green(dataRoot));
+    invalidateUserCache();
     await storage.init({
         dir: path.join(dataRoot, '_storage'),
         ttl: false, // Never expire
@@ -568,6 +614,27 @@ export async function initUserStorage(dataRoot) {
     // If there are no users, create the default user
     if (keys.length === 0) {
         await storage.setItem(toKey(DEFAULT_USER.handle), DEFAULT_USER);
+        invalidateUserCache(DEFAULT_USER.handle);
+        cachedUserHandles = { handles: [DEFAULT_USER.handle], fetchedAt: Date.now() };
+        userRecordCache.set(DEFAULT_USER.handle, {
+            user: { ...DEFAULT_USER },
+            version: getAccountVersion(DEFAULT_USER),
+            fetchedAt: Date.now(),
+        });
+    } else {
+        // Pre-warm user record cache for initialized users
+        /** @type {User[]} */
+        const users = await storage.values(x => x.key.startsWith(KEY_PREFIX));
+        const now = Date.now();
+        for (const user of users) {
+            if (user && user.handle) {
+                userRecordCache.set(user.handle, {
+                    user: { ...user },
+                    version: getAccountVersion(user),
+                    fetchedAt: now,
+                });
+            }
+        }
     }
 }
 
@@ -672,9 +739,15 @@ export function getCsrfSecret(request) {
  * @returns {Promise<string[]>} - The list of user handles
  */
 export async function getAllUserHandles() {
+    const now = Date.now();
+    if (cachedUserHandles && (now - cachedUserHandles.fetchedAt) < USER_CACHE_TTL_MS) {
+        return [...cachedUserHandles.handles];
+    }
+
     const keys = await storage.keys(x => x.key.startsWith(KEY_PREFIX));
     const handles = keys.map(x => x.replace(KEY_PREFIX, ''));
-    return handles;
+    cachedUserHandles = { handles, fetchedAt: now };
+    return [...handles];
 }
 
 /**
@@ -788,10 +861,10 @@ async function singleUserLogin(request) {
 
     const userHandles = await getAllUserHandles();
     if (userHandles.length === 1) {
-        const user = await storage.getItem(toKey(userHandles[0]));
-        if (user && !user.password) {
+        const record = await getCachedUserRecord(userHandles[0]);
+        if (record && !record.user.password) {
             request.session.handle = userHandles[0];
-            request.session.version = getAccountVersion(user);
+            request.session.version = record.version;
             return true;
         }
     }
@@ -883,10 +956,10 @@ async function headerUserLogin(request, header = 'Remote-User') {
     const userHandles = await getAllUserHandles();
     for (const userHandle of userHandles) {
         if (remoteUser.toLowerCase() === userHandle) {
-            const user = await storage.getItem(toKey(userHandle));
-            if (user && user.enabled) {
+            const record = await getCachedUserRecord(userHandle);
+            if (record && record.user.enabled) {
                 request.session.handle = userHandle;
-                request.session.version = getAccountVersion(user);
+                request.session.version = record.version;
                 return true;
             }
         }
@@ -924,11 +997,11 @@ async function basicUserLogin(request) {
     const userHandles = await getAllUserHandles();
     for (const userHandle of userHandles) {
         if (username === userHandle) {
-            const user = await storage.getItem(toKey(userHandle));
+            const record = await getCachedUserRecord(userHandle);
             // Verify pass again here just to be sure
-            if (user && user.enabled && user.password && user.password === getPasswordHash(password, user.salt)) {
+            if (record && record.user.enabled && record.user.password && record.user.password === getPasswordHash(password, record.user.salt)) {
                 request.session.handle = userHandle;
-                request.session.version = getAccountVersion(user);
+                request.session.version = record.version;
                 return true;
             }
         }
@@ -979,13 +1052,14 @@ export async function setUserDataMiddleware(request, response, next) {
         return next();
     }
 
-    /** @type {User} */
-    const user = await storage.getItem(toKey(handle));
+    const record = await getCachedUserRecord(handle);
 
-    if (!user) {
+    if (!record) {
         console.error('User not found:', handle);
         return next();
     }
+
+    const { user, version } = record;
 
     if (!user.enabled) {
         console.error('User is disabled:', handle);
@@ -993,7 +1067,7 @@ export async function setUserDataMiddleware(request, response, next) {
     }
 
     if (Object.hasOwn(request.session, 'version')) {
-        if (request.session.version !== getAccountVersion(user)) {
+        if (request.session.version !== version) {
             console.warn('User data has changed since the session was created. Invalidating session for user:', handle);
             request.session.handle = null;
             request.session.csrfToken = null;
@@ -1003,7 +1077,7 @@ export async function setUserDataMiddleware(request, response, next) {
         }
     } else {
         // If there is no version in the session, it means it's an old session. Upgrade it by adding the version.
-        request.session.version = getAccountVersion(user);
+        request.session.version = version;
     }
 
     const directories = getUserDirectories(handle);
@@ -1061,6 +1135,7 @@ export async function loginPageMiddleware(request, response) {
 
 /**
  * Creates a route handler for serving files from a specific directory.
+ * Avoids synchronous fs.existsSync and lets sendFile handle missing files asynchronously.
  * @param {(req: import('express').Request) => string} directoryFn A function that returns the directory path to serve files from
  * @returns {import('express').RequestHandler}
  */
@@ -1073,21 +1148,26 @@ function createRouteHandler(directoryFn) {
             if (!isPathUnderParent(directory, path.resolve(fullPath))) {
                 return res.sendStatus(403);
             }
-            const exists = fs.existsSync(fullPath);
-            if (!exists) {
-                return res.sendStatus(404);
-            }
 
             invalidateFirefoxCache(filePath, req, res);
-            return res.sendFile(filePath, { root: directory });
-        } catch (error) {
+            res.setHeader('Cache-Control', 'private, no-cache');
+            return res.sendFile(filePath, { root: directory, cacheControl: false }, (err) => {
+                if (err && !res.headersSent) {
+                    const status = (err.code === 'ENOENT' || err.code === 'EISDIR' || err.status === 404)
+                        ? 404
+                        : (err.status || 500);
+                    res.sendStatus(status);
+                }
+            });
+        } catch {
             return res.sendStatus(500);
         }
     };
 }
 
 /**
- * Creates a route handler for serving extensions.
+ * Creates a route handler for serving extensions (local user extension with global fallback).
+ * Uses async fs.promises.access instead of synchronous fs.existsSync.
  * @param {(req: import('express').Request) => string} directoryFn A function that returns the directory path to serve files from
  * @returns {import('express').RequestHandler}
  */
@@ -1100,22 +1180,35 @@ function createExtensionsRouteHandler(directoryFn) {
             if (!isPathUnderParent(directory, path.resolve(localPath))) {
                 return res.sendStatus(403);
             }
-            const existsLocal = fs.existsSync(localPath);
+
+            const existsLocal = await fs.promises.access(localPath).then(() => true, () => false);
             if (existsLocal) {
-                return res.sendFile(filePath, { root: directory });
+                res.setHeader('Cache-Control', 'private, no-cache');
+                return res.sendFile(filePath, { root: directory, cacheControl: false }, (err) => {
+                    if (err && !res.headersSent) {
+                        const status = (err.code === 'ENOENT' || err.code === 'EISDIR' || err.status === 404)
+                            ? 404
+                            : (err.status || 500);
+                        res.sendStatus(status);
+                    }
+                });
             }
 
             const globalPath = path.join(PUBLIC_DIRECTORIES.globalExtensions, filePath);
             if (!isPathUnderParent(PUBLIC_DIRECTORIES.globalExtensions, path.resolve(globalPath))) {
                 return res.sendStatus(403);
             }
-            const existsGlobal = fs.existsSync(globalPath);
-            if (existsGlobal) {
-                return res.sendFile(filePath, { root: PUBLIC_DIRECTORIES.globalExtensions });
-            }
 
-            return res.sendStatus(404);
-        } catch (error) {
+            res.setHeader('Cache-Control', 'private, no-cache');
+            return res.sendFile(filePath, { root: PUBLIC_DIRECTORIES.globalExtensions, cacheControl: false }, (err) => {
+                if (err && !res.headersSent) {
+                    const status = (err.code === 'ENOENT' || err.code === 'EISDIR' || err.status === 404)
+                        ? 404
+                        : (err.status || 500);
+                    res.sendStatus(status);
+                }
+            });
+        } catch {
             return res.sendStatus(500);
         }
     };

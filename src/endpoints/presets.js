@@ -3,9 +3,9 @@ import path from 'node:path';
 
 import express from 'express';
 import sanitize from 'sanitize-filename';
-import { sync as writeFileAtomicSync } from 'write-file-atomic';
+import writeFileAtomic from 'write-file-atomic';
 
-import { getDefaultPresetFile, getDefaultPresets } from './content-manager.js';
+import { getDefaultPresetFile, getDefaultPresets } from '../content-seeder.js';
 
 /**
  * Gets the folder and extension for the preset settings based on the API source ID.
@@ -39,48 +39,61 @@ function getPresetSettingsByAPI(apiId, directories) {
 
 export const router = express.Router();
 
-router.post('/save', function (request, response) {
-    const name = sanitize(request.body.name);
-    if (!request.body.preset || !name) {
-        return response.sendStatus(400);
-    }
+router.post('/save', async function (request, response) {
+    try {
+        const name = sanitize(request.body.name);
+        if (!request.body.preset || !name) {
+            return response.sendStatus(400);
+        }
 
-    const settings = getPresetSettingsByAPI(request.body.apiId, request.user.directories);
-    const filename = name + settings.extension;
+        const settings = getPresetSettingsByAPI(request.body.apiId, request.user.directories);
+        const filename = name + settings.extension;
 
-    if (!settings.folder) {
-        return response.sendStatus(400);
-    }
+        if (!settings.folder) {
+            return response.sendStatus(400);
+        }
 
-    const fullpath = path.join(settings.folder, filename);
-    writeFileAtomicSync(fullpath, JSON.stringify(request.body.preset, null, 4), 'utf-8');
-    return response.send({ name });
-});
-
-router.post('/delete', function (request, response) {
-    const name = sanitize(request.body.name);
-    if (!name) {
-        return response.sendStatus(400);
-    }
-
-    const settings = getPresetSettingsByAPI(request.body.apiId, request.user.directories);
-    const filename = name + settings.extension;
-
-    if (!settings.folder) {
-        return response.sendStatus(400);
-    }
-
-    const fullpath = path.join(settings.folder, filename);
-
-    if (fs.existsSync(fullpath)) {
-        fs.unlinkSync(fullpath);
-        return response.sendStatus(200);
-    } else {
-        return response.sendStatus(404);
+        const fullpath = path.join(settings.folder, filename);
+        await writeFileAtomic(fullpath, JSON.stringify(request.body.preset, null, 4), 'utf-8');
+        return response.send({ name });
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
     }
 });
 
-router.post('/restore', function (request, response) {
+router.post('/delete', async function (request, response) {
+    try {
+        const name = sanitize(request.body.name);
+        if (!name) {
+            return response.sendStatus(400);
+        }
+
+        const settings = getPresetSettingsByAPI(request.body.apiId, request.user.directories);
+        const filename = name + settings.extension;
+
+        if (!settings.folder) {
+            return response.sendStatus(400);
+        }
+
+        const fullpath = path.join(settings.folder, filename);
+
+        try {
+            await fs.promises.unlink(fullpath);
+            return response.sendStatus(200);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                return response.sendStatus(404);
+            }
+            throw err;
+        }
+    } catch (error) {
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+router.post('/restore', async function (request, response) {
     try {
         const settings = getPresetSettingsByAPI(request.body.apiId, request.user.directories);
         const name = sanitize(request.body.name);

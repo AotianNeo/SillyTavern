@@ -43,15 +43,32 @@ export function getIpFromRequest(req) {
     return clientIp;
 }
 
+/** @type {{ xRealIpEnabled: boolean, cfConnectingIpEnabled: boolean, xForwardedForEnabled: boolean } | null} */
+let forwardedHeadersConfig = null;
+
+/**
+ * Returns the cached forwarded-header feature flags read once from configuration.
+ * Loaded lazily on first use so importing this module before setConfigFilePath() is safe.
+ * @returns {{ xRealIpEnabled: boolean, cfConnectingIpEnabled: boolean, xForwardedForEnabled: boolean }}
+ */
+function getForwardedHeadersConfig() {
+    if (!forwardedHeadersConfig) {
+        forwardedHeadersConfig = {
+            xRealIpEnabled: !!getConfigValue('forwardedHeaders.xRealIp', true, 'boolean'),
+            cfConnectingIpEnabled: !!getConfigValue('forwardedHeaders.cfConnectingIp', false, 'boolean'),
+            xForwardedForEnabled: !!getConfigValue('forwardedHeaders.xForwardedFor', true, 'boolean'),
+        };
+    }
+    return forwardedHeadersConfig;
+}
+
 /**
  * Get the client IP address from the request headers.
  * @param {import('express').Request} req Express request object
  * @returns {string|undefined} The client IP address
  */
 export function getRealOrForwardedIp(req) {
-    const xRealIpEnabled = !!getConfigValue('forwardedHeaders.xRealIp', true, 'boolean');
-    const cfConnectingIpEnabled = !!getConfigValue('forwardedHeaders.cfConnectingIp', false, 'boolean');
-    const xForwardedForEnabled = !!getConfigValue('forwardedHeaders.xForwardedFor', true, 'boolean');
+    const { xRealIpEnabled, cfConnectingIpEnabled, xForwardedForEnabled } = getForwardedHeadersConfig();
 
     // Check if X-Real-IP is available
     if (req.headers['x-real-ip'] && xRealIpEnabled) {

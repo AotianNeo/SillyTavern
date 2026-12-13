@@ -2,7 +2,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import process from 'node:process';
 import dns from 'node:dns';
-import Handlebars from 'handlebars';
 import ipMatching from 'ip-matching';
 import isDocker from 'is-docker';
 
@@ -55,41 +54,78 @@ async function addDockerHostsToWhitelist() {
  * @returns {Promise<import('express').RequestHandler>} Promise that resolves to the middleware function
  */
 export default async function getWhitelistMiddleware() {
-    const forbiddenWebpage = Handlebars.compile(
-        safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'forbidden-by-whitelist.html')) ?? '',
-    );
+    /** @type {((context: { ipDetails: string }) => string) | null} */
+    let forbiddenWebpage = null;
+    /** @type {Promise<(context: { ipDetails: string }) => string> | null} */
+    let forbiddenWebpagePromise = null;
 
-    const noLogPaths = [
+    /**
+     * Lazily loads Handlebars and compiles the forbidden-by-whitelist template on first 403 rejection.
+     * @returns {Promise<(context: { ipDetails: string }) => string>} Compiled template function
+     */
+    function getForbiddenWebpage() {
+        if (!forbiddenWebpagePromise) {
+            forbiddenWebpagePromise = import('handlebars')
+                .then(({ default: Handlebars }) => {
+                    const template = safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'forbidden-by-whitelist.html')) ?? '';
+                    forbiddenWebpage = Handlebars.compile(template);
+                    return forbiddenWebpage;
+                })
+                .catch((error) => {
+                    forbiddenWebpagePromise = null;
+                    throw error;
+                });
+        }
+        return forbiddenWebpagePromise;
+    }
+
+    const noLogPaths = new Set([
         '/favicon.ico',
-    ];
+    ]);
 
     await addDockerHostsToWhitelist();
+
+    /** @type {import('ip-matching').IPMatch[]} */
+    const compiledMatchers = [];
+    /** @type {Set<string>} */
+    const exactIps = new Set();
+
+    for (const entry of whitelist) {
+        const matcher = ipMatching.getMatch(entry);
+        compiledMatchers.push(matcher);
+        if ((matcher.type === 'IPv4' || matcher.type === 'IPv6') && matcher.getAmount() === 1) {
+            exactIps.add(entry);
+            exactIps.add(matcher.toString());
+        }
+    }
+
+    /**
+     * Checks if an IP address matches any entry in the whitelist.
+     * @param {string} ip - The IP address to check
+     * @returns {boolean} True if the IP matches any whitelist entry
+     */
+    function isIPInWhitelist(ip) {
+        if (exactIps.has(ip)) {
+            return true;
+        }
+        return compiledMatchers.some(matcher => matcher.matches(ip));
+    }
 
     return function (req, res, next) {
         const clientIp = getIpFromRequest(req);
         const forwardedIp = enableForwardedWhitelist && getRealOrForwardedIp(req);
-        const userAgent = req.headers['user-agent'];
-
-        /**
-         * Checks if an IP address matches any entry in the whitelist.
-         * @param {string[]} whitelist - The list of whitelisted IPs/CIDRs
-         * @param {string} ip - The IP address to check
-         * @returns {boolean} True if the IP matches any whitelist entry
-         */
-        function isIPInWhitelist(whitelist, ip) {
-            return whitelist.some(x => ipMatching.matches(ip, ipMatching.getMatch(x)));
-        }
 
         //clientIp = req.connection.remoteAddress.split(':').pop();
-        if (!isIPInWhitelist(whitelist, clientIp)
-            || (forwardedIp && !isIPInWhitelist(whitelist, forwardedIp))
+        if (!isIPInWhitelist(clientIp)
+            || (forwardedIp && !isIPInWhitelist(forwardedIp))
         ) {
+            const userAgent = req.headers['user-agent'];
             // Log the connection attempt with real IP address
             const ipDetails = forwardedIp
                 ? `${clientIp} (forwarded from ${forwardedIp})`
                 : clientIp;
 
-            if (!noLogPaths.includes(req.path)) {
+            if (!noLogPaths.has(req.path)) {
                 console.warn(
                     color.red(
                         `Blocked connection from ${ipDetails}; User Agent: ${userAgent}\n\tTo allow this connection, add its IP address to the whitelist or disable whitelist mode by editing config.yaml in the root directory of your SillyTavern installation.\n`,
@@ -97,7 +133,14 @@ export default async function getWhitelistMiddleware() {
                 );
             }
 
-            return res.status(403).send(forbiddenWebpage({ ipDetails }));
+            if (forbiddenWebpage) {
+                return res.status(403).send(forbiddenWebpage({ ipDetails }));
+            }
+
+            getForbiddenWebpage()
+                .then(template => res.status(403).send(template({ ipDetails })))
+                .catch(next);
+            return;
         }
         next();
     };

@@ -3,8 +3,6 @@ import path from 'node:path';
 import url from 'node:url';
 
 import express from 'express';
-import { default as git, CheckRepoActions } from 'simple-git';
-import { sync as commandExistsSync } from 'command-exists';
 import { getConfigValue, color } from './util.js';
 
 const enableServerPlugins = !!getConfigValue('enableServerPlugins', false, 'boolean');
@@ -235,35 +233,44 @@ async function initPlugin(app, plugin, exitHooks) {
  * @param {string} pluginsPath Path to plugins directory
  */
 async function updatePlugins(pluginsPath) {
-    if (!enableServerPluginsAutoUpdate) {
+    if (!enableServerPlugins || !enableServerPluginsAutoUpdate) {
         return;
     }
 
-    const directories = fs.readdirSync(pluginsPath)
+    const gitDirectories = fs.readdirSync(pluginsPath)
         .filter(file => !file.startsWith('.'))
-        .filter(file => fs.statSync(path.join(pluginsPath, file)).isDirectory());
+        .filter(file => {
+            try {
+                const pluginPath = path.join(pluginsPath, file);
+                return fs.statSync(pluginPath).isDirectory() && fs.existsSync(path.join(pluginPath, '.git'));
+            } catch {
+                return false;
+            }
+        });
 
-    if (directories.length === 0) {
+    if (gitDirectories.length === 0) {
         return;
     }
 
     console.log(color.blue('Auto-updating server plugins... Set'), color.yellow('enableServerPluginsAutoUpdate: false'), color.blue('in config.yaml to disable this feature.'));
 
+    const { sync: commandExistsSync } = await import('command-exists');
     if (!commandExistsSync('git')) {
         console.error(color.red('Git is not installed. Please install Git to enable auto-updating of server plugins.'));
         return;
     }
 
+    const { default: git, CheckRepoActions } = await import('simple-git');
     let pluginsToUpdate = 0;
 
-    for (const directory of directories) {
+    await Promise.allSettled(gitDirectories.map(async (directory) => {
         try {
             const pluginPath = path.join(pluginsPath, directory);
             const pluginRepo = git(pluginPath);
 
             const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
             if (!isRepo) {
-                continue;
+                return;
             }
 
             await pluginRepo.fetch();
@@ -275,7 +282,7 @@ async function updatePlugins(pluginsPath) {
             });
 
             if (log.total === 0) {
-                continue;
+                return;
             }
 
             pluginsToUpdate++;
@@ -285,7 +292,7 @@ async function updatePlugins(pluginsPath) {
         } catch (error) {
             console.error(color.red(`Failed to update plugin ${directory}: ${error.message}`));
         }
-    }
+    }));
 
     if (pluginsToUpdate === 0) {
         console.log('All plugins are up to date.');

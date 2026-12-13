@@ -6,9 +6,9 @@ import storage from 'node-persist';
 import express from 'express';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion } from '../users.js';
+import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, invalidateUserCache } from '../users.js';
 import { SETTINGS_FILE } from '../constants.js';
-import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
+import { checkForNewContent, CONTENT_TYPES } from '../content-seeder.js';
 import { color, Cache, getConfigValue } from '../util.js';
 import { getIpAddress, retryAfter } from '../express-common.js';
 
@@ -92,6 +92,7 @@ router.post('/change-avatar', async (request, response) => {
         }
 
         await storage.setItem(toAvatarKey(request.body.handle), request.body.avatar);
+        invalidateUserCache(request.body.handle);
 
         return response.sendStatus(204);
     } catch (error) {
@@ -140,6 +141,7 @@ router.post('/change-password', async (request, response) => {
         }
 
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
 
         // Update session version to keep the current session valid after password change
         if (request.session && request.session.handle === user.handle) {
@@ -228,6 +230,7 @@ router.post('/change-name', async (request, response) => {
 
         user.name = request.body.name;
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
 
         return response.sendStatus(204);
     } catch (error) {

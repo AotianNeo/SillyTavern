@@ -7,6 +7,7 @@ import dns from 'node:dns';
 import process from 'node:process';
 import http from 'node:http';
 import https from 'node:https';
+import zlib from 'node:zlib';
 
 import cors from 'cors';
 import { csrfSync } from 'csrf-sync';
@@ -43,14 +44,11 @@ import {
 } from './users.js';
 
 import getWebpackServeMiddleware from './middleware/webpack-serve.js';
-import basicAuthMiddleware from './middleware/basicAuth.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
-import initRequestProxy from './request-proxy.js';
 import initPrivateRequestFilter from './private-request-filter.js';
 import cacheBuster from './middleware/cacheBuster.js';
-import corsProxyMiddleware from './middleware/corsProxy.js';
 import hostWhitelistMiddleware from './middleware/hostWhitelist.js';
 import userCssMiddleware from './middleware/userCss.js';
 import {
@@ -65,13 +63,12 @@ import {
 } from './util.js';
 import { UPLOADS_DIRECTORY } from './constants.js';
 
-// Routers
-import { router as usersPublicRouter } from './endpoints/users-public.js';
-import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
-import { checkForNewContent } from './endpoints/content-manager.js';
+// Routers & startup helpers
+import { onExit as statsOnExit } from './endpoints/stats.js';
+import { checkForNewContent } from './content-seeder.js';
 import { init as settingsInit } from './endpoints/settings.js';
-import { redirectDeprecatedEndpoints, ServerStartup, setupPrivateEndpoints } from './server-startup.js';
-import { diskCache } from './endpoints/characters.js';
+import { mountLazyRouter, redirectDeprecatedEndpoints, ServerStartup, setupPrivateEndpoints } from './server-startup.js';
+import { diskCache } from './character-disk-cache.js';
 import { migrateFlatSecrets } from './endpoints/secrets.js';
 import { migrateGroupChatsMetadataFormat } from './endpoints/groups.js';
 
@@ -104,11 +101,22 @@ const app = express();
 app.use(helmet({
     contentSecurityPolicy: false,
 }));
-app.use(compression());
+app.use(compression({
+    level: 3,
+    brotli: {
+        params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 3,
+        },
+    },
+    filter: (req, res) => {
+        const contentType = String(res.getHeader('Content-Type') || '');
+        if (contentType.includes('text/event-stream')) {
+            return false;
+        }
+        return compression.filter(req, res);
+    },
+}));
 app.use(responseTime());
-
-app.use(bodyParser.json({ limit: '500mb' }));
-app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));
 
 // CORS Settings //
 const corsEnabled = getConfigValue('cors.enabled', true, 'boolean');
@@ -139,6 +147,7 @@ if (corsEnabled) {
 }
 
 if (cliArgs.listen && cliArgs.basicAuthMode) {
+    const { default: basicAuthMiddleware } = await import('./middleware/basicAuth.js');
     app.use(basicAuthMiddleware);
 }
 
@@ -152,6 +161,33 @@ app.use(hostWhitelistMiddleware);
 if (cliArgs.listen) {
     app.use(accessLoggerMiddleware());
 }
+
+// Host frontend static assets before body parsing, session, and CSRF middleware.
+// Setting index: false ensures GET / always falls through to the session-aware index handler.
+const publicDirectory = path.join(serverDirectory, 'public');
+const IMMUTABLE_LIB_FILES = new Set([
+    'lib/jquery-3.5.1.min.js',
+    'lib/jquery-cookie-1.4.1.min.js',
+]);
+const webpackMiddleware = getWebpackServeMiddleware();
+app.use(webpackMiddleware);
+app.use(userCssMiddleware);
+app.use(express.static(publicDirectory, {
+    index: false,
+    setHeaders: (res, filePath) => {
+        const relativePath = path.relative(publicDirectory, filePath).split(path.sep).join('/');
+        if (relativePath.startsWith('webfonts/') || IMMUTABLE_LIB_FILES.has(relativePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (relativePath.startsWith('lib/') || (relativePath.startsWith('css/') && relativePath.endsWith('.min.css'))) {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+        } else {
+            res.setHeader('Cache-Control', 'public, no-cache');
+        }
+    },
+}));
+
+app.use(bodyParser.json({ limit: '500mb' }));
+app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));
 
 app.use(cookieSession({
     name: getCookieSessionName(),
@@ -209,7 +245,6 @@ if (!cliArgs.disableCsrf) {
     });
 }
 
-// Static files
 // Host index page
 app.get('/', cacheBuster.middleware, (request, response) => {
     if (shouldRedirectToLogin(request)) {
@@ -218,7 +253,7 @@ app.get('/', cacheBuster.middleware, (request, response) => {
         return response.redirect(redirectUrl);
     }
 
-    return response.sendFile('index.html', { root: path.join(serverDirectory, 'public') });
+    return response.sendFile('index.html', { root: publicDirectory });
 });
 
 // Callback endpoint for OAuth PKCE flows (e.g. OpenRouter)
@@ -235,14 +270,8 @@ app.get('/callback/:source?', (request, response) => {
 // Host login page
 app.get('/login', loginPageMiddleware);
 
-// Host frontend assets
-const webpackMiddleware = getWebpackServeMiddleware();
-app.use(webpackMiddleware);
-app.use(userCssMiddleware);
-app.use(express.static(path.join(serverDirectory, 'public'), {}));
-
 // Public API
-app.use('/api/users', usersPublicRouter);
+mountLazyRouter(app, '/api/users', () => import('./endpoints/users-public.js'));
 
 // Everything below this line requires authentication
 app.use(requireLoginMiddleware);
@@ -255,6 +284,7 @@ app.post('/api/ping', (request, response) => {
 });
 
 if (cliArgs.enableCorsProxy) {
+    const { default: corsProxyMiddleware } = await import('./middleware/corsProxy.js');
     app.use('/proxy/:url(*)', corsProxyMiddleware);
 } else {
     app.use('/proxy/:url(*)', async (_, res) => {
@@ -266,8 +296,18 @@ if (cliArgs.enableCorsProxy) {
 
 // File uploads
 const uploadsPath = path.join(cliArgs.dataRoot, UPLOADS_DIRECTORY);
-app.use(multer({ dest: uploadsPath, limits: { fieldSize: 500 * 1024 * 1024 } }).single('avatar'));
-app.use(multerMonkeyPatch);
+const avatarUploadMiddleware = multer({ dest: uploadsPath, limits: { fieldSize: 500 * 1024 * 1024 } }).single('avatar');
+app.use((req, res, next) => {
+    if (!req.is('multipart/form-data')) {
+        return next();
+    }
+    return avatarUploadMiddleware(req, res, (err) => {
+        if (err) {
+            return next(err);
+        }
+        return multerMonkeyPatch(req, res, next);
+    });
+});
 
 app.get('/version', async function (_, response) {
     const data = await getVersion();
@@ -284,28 +324,28 @@ setupPrivateEndpoints(app);
 async function preSetupTasks() {
     const versionPromise = getVersion();
     const directoriesPromise = getUserDirectoriesList();
+    const webpackPromise = webpackMiddleware.runWebpackCompiler({ pruneCache: true });
 
-    const version = await versionPromise;
-
-    // Print formatted header
-    console.log();
-    console.log(`SillyTavern ${version.pkgVersion}`);
-    if (version.gitBranch && version.commitDate) {
-        const date = new Date(version.commitDate);
-        const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
-        console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
-        if (!version.isLatest && ['staging', 'release'].includes(version.gitBranch)) {
-            console.log('INFO: Currently not on the latest commit.');
-            console.log('      Run \'git pull\' to update. If you have any merge conflicts, run \'git reset --hard\' and \'git pull\' to reset your branch.');
+    const versionLogPromise = versionPromise.then((version) => {
+        // Print formatted header
+        console.log();
+        console.log(`SillyTavern ${version.pkgVersion}`);
+        if (version.gitBranch && version.commitDate) {
+            const date = new Date(version.commitDate);
+            const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
+            console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
+            if (!version.isLatest && ['staging', 'release'].includes(version.gitBranch)) {
+                console.log('INFO: Currently not on the latest commit.');
+                console.log('      Run \'git pull\' to update. If you have any merge conflicts, run \'git reset --hard\' and \'git pull\' to reset your branch.');
+            }
         }
-    }
-    console.log();
+        console.log();
+    });
 
     const directories = await directoriesPromise;
     await Promise.all([
         migrateGroupChatsMetadataFormat(directories),
         checkForNewContent(directories),
-        diskCache.verify(directories),
     ]);
     migrateFlatSecrets(directories);
     cleanUploads();
@@ -315,9 +355,18 @@ async function preSetupTasks() {
     const [cleanupPlugins] = await Promise.all([
         loadPlugins(app, pluginsDirectory),
         settingsInit(),
-        statsInit(),
-        webpackMiddleware.runWebpackCompiler({ pruneCache: true }),
+        webpackPromise,
+        versionLogPromise,
     ]);
+
+    serverEvents.once(EVENT_NAMES.SERVER_STARTED, () => {
+        setTimeout(() => {
+            diskCache.verify(directories).catch((error) => {
+                console.error('Error while verifying disk cache:', error);
+            });
+        }, 2000).unref();
+    });
+
     const consoleTitle = process.title;
 
     let isExiting = false;
@@ -355,7 +404,10 @@ async function preSetupTasks() {
     initPrivateRequestFilter(requestFilterOptions);
 
     // Add request proxy.
-    initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
+    if (cliArgs.requestProxyEnabled) {
+        const { default: initRequestProxy } = await import('./request-proxy.js');
+        initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
+    }
 }
 
 /**
@@ -406,11 +458,10 @@ async function postSetupTasks(result) {
         console.log(`Heartbeat enabled. Updating ${color.green(heartbeatPath)} every ${cliArgs.heartbeatInterval} seconds`);
 
         const writeHeartbeat = () => {
-            try {
-                fs.writeFileSync(heartbeatPath, JSON.stringify({ timestamp: Date.now() }));
-            } catch (err) {
-                console.error(`Failed to write heartbeat file at ${color.green(heartbeatPath)}:`, err.message);
-            }
+            fs.promises.writeFile(heartbeatPath, JSON.stringify({ timestamp: Date.now() }))
+                .catch((err) => {
+                    console.error(`Failed to write heartbeat file at ${color.green(heartbeatPath)}:`, err.message);
+                });
         };
 
         // Write immediately

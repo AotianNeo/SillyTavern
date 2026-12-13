@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import http2 from 'node:http2';
 import process from 'node:process';
 import { Readable } from 'node:stream';
-import { createRequire } from 'node:module';
+import { pipeline } from 'node:stream/promises';
 import { Buffer } from 'node:buffer';
 import { promises as dnsPromise } from 'node:dns';
 import os from 'node:os';
@@ -12,21 +12,114 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 
 import yaml from 'yaml';
-import _ from 'lodash';
-import yauzl from 'yauzl';
 import mime from 'mime-types';
 import chalk from 'chalk';
 import bytes from 'bytes';
 import { LOG_LEVELS, CHAT_COMPLETION_SOURCES, MEDIA_REQUEST_TYPE } from './constants.js';
 import { serverDirectory } from './server-directory.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
-import { isFirefox } from './express-common.js';
 
 /**
  * Parsed config object.
  */
 let CACHED_CONFIG = null;
 let CONFIG_PATH = null;
+
+/**
+ * Tracks whether debug-level console logging is currently enabled.
+ */
+let debugLoggingEnabled = true;
+
+/**
+ * Hoisted collator for natural filename sorting in getImages / getImagesAsync.
+ */
+const mediaCollator = new Intl.Collator();
+
+/**
+ * Lazily loaded yauzl module promise.
+ * @type {Promise<typeof import('yauzl')> | null}
+ */
+let yauzlPromise = null;
+
+/**
+ * Lazily loads yauzl on first ZIP operation so startup does not pay its import cost.
+ * @returns {Promise<typeof import('yauzl')>}
+ */
+function getYauzl() {
+    if (!yauzlPromise) {
+        yauzlPromise = import('yauzl')
+            .then(mod => mod.default ?? mod)
+            .catch((error) => {
+                yauzlPromise = null;
+                throw error;
+            });
+    }
+    return yauzlPromise;
+}
+
+/**
+ * Inline Firefox user-agent check to avoid pulling express-common/rate-limiter-flexible into util.js.
+ * @param {import('express').Request} request Express request object
+ * @returns {boolean} True if the request comes from Firefox
+ */
+function isFirefox(request) {
+    const ua = request?.headers?.['user-agent'] || '';
+    return /firefox/i.test(ua);
+}
+
+/**
+ * Safely retrieves a nested property from an object using a dot-delimited path.
+ * @param {object | null | undefined} obj Source object
+ * @param {string | string[]} key Dot-delimited path or path segments
+ * @param {any} defaultValue Fallback value when the resolved value is undefined
+ * @returns {any} Resolved value or defaultValue
+ */
+function getByPath(obj, key, defaultValue) {
+    if (obj == null || key == null) {
+        return defaultValue;
+    }
+    if (typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key)) {
+        return obj[key] === undefined ? defaultValue : obj[key];
+    }
+    const parts = Array.isArray(key) ? key : String(key).split('.');
+    let current = obj;
+    for (let i = 0; i < parts.length; i++) {
+        if (current == null || typeof current !== 'object') {
+            return defaultValue;
+        }
+        current = current[parts[i]];
+    }
+    return current === undefined ? defaultValue : current;
+}
+
+/**
+ * Runs an async worker function over items with a bounded concurrency limit.
+ * @template T
+ * @param {T[]} items Items to process
+ * @param {number} concurrency Maximum number of concurrent workers
+ * @param {(item: T, index: number) => Promise<void>} worker Async worker callback
+ * @returns {Promise<void>}
+ */
+async function runWithConcurrency(items, concurrency, worker) {
+    if (items.length === 0) {
+        return;
+    }
+    const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    let nextIndex = 0;
+    const runners = new Array(workerCount);
+    for (let i = 0; i < workerCount; i++) {
+        runners[i] = (async () => {
+            while (true) {
+                const index = nextIndex++;
+                if (index >= items.length) {
+                    return;
+                }
+                await worker(items[index], index);
+            }
+        })();
+    }
+    await Promise.all(runners);
+}
 
 /**
  * Converts a configuration key to an environment variable key.
@@ -45,6 +138,26 @@ export function setConfigFilePath(configFilePath) {
         console.error(color.red('Config file path already set. Please restart the server to change the config file path.'));
     }
     CONFIG_PATH = path.resolve(configFilePath);
+}
+
+/**
+ * Seeds the in-memory config cache if the config file path has been set,
+ * avoiding a redundant synchronous YAML parse on first getConfig() call.
+ * @param {object} config Parsed config object
+ */
+export function seedConfigCache(config) {
+    if (CONFIG_PATH !== null && config && typeof config === 'object') {
+        CACHED_CONFIG = config;
+    }
+}
+
+/**
+ * Returns whether debug-level console logging is currently active.
+ * Callers can check this before performing expensive redaction or serialization for console.debug().
+ * @returns {boolean} True if console.debug is enabled
+ */
+export function isDebugLoggingEnabled() {
+    return debugLoggingEnabled;
 }
 
 /**
@@ -93,7 +206,7 @@ export function getConfigValue(key, defaultValue = null, typeConverter = null) {
             return needsJsonParse ? (tryParse(envValue) ?? defaultValue) : envValue;
         }
         const config = getConfig();
-        return _.get(config, key, defaultValue);
+        return getByPath(config, key, defaultValue);
     }
 
     const value = _getValue();
@@ -149,45 +262,79 @@ function execGit(args) {
     });
 }
 
+const VERSION_CACHE_TTL_MS = 5 * 60 * 1000;
+/** @type {{agent: string, pkgVersion: string, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isLatest: boolean} | null} */
+let cachedVersionInfo = null;
+let cachedVersionExpiresAt = 0;
+/** @type {Promise<{agent: string, pkgVersion: string, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isLatest: boolean}> | null} */
+let versionFetchInFlight = null;
+
+/**
+ * Returns the version of the running instance. Get the version from the package.json file and the git revision.
+ * Also returns the agent string for the Horde API.
+ * Results are cached in memory for 5 minutes with in-flight deduplication.
+ * @returns {Promise<{agent: string, pkgVersion: string, gitRevision: string | null, gitBranch: string | null, commitDate: string | null, isLatest: boolean}>} Version info object
+ */
 export async function getVersion() {
-    let pkgVersion = 'UNKNOWN';
-    let gitRevision = null;
-    let gitBranch = null;
-    let commitDate = null;
-    let isLatest = true;
-
-    try {
-        const require = createRequire(import.meta.url);
-        const pkgJson = require(path.join(serverDirectory, './package.json'));
-        pkgVersion = pkgJson.version;
-
-        const [logResult, branchResult, remoteResult] = await Promise.allSettled([
-            execGit(['log', '-1', '--format=%h\n%H\n%ci']),
-            execGit(['rev-parse', '--abbrev-ref', 'HEAD']),
-            execGit(['rev-parse', '@{u}']),
-        ]);
-
-        let localLatest = null;
-        if (logResult.status === 'fulfilled' && logResult.value) {
-            const [shortHash, fullHash, date] = logResult.value.split('\n');
-            gitRevision = shortHash || null;
-            localLatest = fullHash || null;
-            commitDate = date?.trim() || null;
-        }
-
-        if (branchResult.status === 'fulfilled' && branchResult.value) {
-            gitBranch = branchResult.value;
-        }
-
-        if (localLatest && remoteResult.status === 'fulfilled' && remoteResult.value) {
-            isLatest = localLatest === remoteResult.value;
-        }
-    } catch {
-        // suppress exception
+    const now = Date.now();
+    if (cachedVersionInfo && now < cachedVersionExpiresAt) {
+        return { ...cachedVersionInfo };
     }
 
-    const agent = `SillyTavern:${pkgVersion}:Cohee#1207`;
-    return { agent, pkgVersion, gitRevision, gitBranch, commitDate, isLatest };
+    if (!versionFetchInFlight) {
+        versionFetchInFlight = (async () => {
+            let pkgVersion = 'UNKNOWN';
+            let gitRevision = null;
+            let gitBranch = null;
+            let commitDate = null;
+            let isLatest = true;
+
+            try {
+                const [pkgResult, logResult, branchResult, remoteResult] = await Promise.allSettled([
+                    fs.promises.readFile(path.join(serverDirectory, 'package.json'), 'utf8'),
+                    execGit(['log', '-1', '--format=%h\n%H\n%ci']),
+                    execGit(['rev-parse', '--abbrev-ref', 'HEAD']),
+                    execGit(['rev-parse', '@{u}']),
+                ]);
+
+                if (pkgResult.status === 'fulfilled' && pkgResult.value) {
+                    const pkgJson = JSON.parse(pkgResult.value);
+                    if (pkgJson?.version) {
+                        pkgVersion = pkgJson.version;
+                    }
+                }
+
+                let localLatest = null;
+                if (logResult.status === 'fulfilled' && logResult.value) {
+                    const [shortHash, fullHash, date] = logResult.value.split('\n');
+                    gitRevision = shortHash || null;
+                    localLatest = fullHash || null;
+                    commitDate = date?.trim() || null;
+                }
+
+                if (branchResult.status === 'fulfilled' && branchResult.value) {
+                    gitBranch = branchResult.value;
+                }
+
+                if (localLatest && remoteResult.status === 'fulfilled' && remoteResult.value) {
+                    isLatest = localLatest === remoteResult.value;
+                }
+            } catch {
+                // suppress exception
+            }
+
+            const agent = `SillyTavern:${pkgVersion}:Cohee#1207`;
+            const info = { agent, pkgVersion, gitRevision, gitBranch, commitDate, isLatest };
+            cachedVersionInfo = info;
+            cachedVersionExpiresAt = Date.now() + VERSION_CACHE_TTL_MS;
+            return info;
+        })().finally(() => {
+            versionFetchInFlight = null;
+        });
+    }
+
+    const result = await versionFetchInFlight;
+    return { ...result };
 }
 
 /**
@@ -230,6 +377,14 @@ export function formatBytes(numBytes) {
  * @returns {Promise<Buffer|null>} Buffer containing the extracted file. Null if the file was not found.
  */
 export async function extractFileFromZipBuffer(archiveBuffer, fileExtension) {
+    let yauzl;
+    try {
+        yauzl = await getYauzl();
+    } catch (error) {
+        console.warn('Failed to load ZIP library', error);
+        return null;
+    }
+
     return await new Promise((resolve) => {
         try {
             yauzl.fromBuffer(Buffer.from(archiveBuffer), { lazyEntries: true }, (err, zipfile) => {
@@ -335,6 +490,14 @@ export async function extractFilesFromZipBuffer(archiveBuffer, fileNames) {
         return new Map();
     }
 
+    let yauzl;
+    try {
+        yauzl = await getYauzl();
+    } catch (error) {
+        console.warn('Failed to load ZIP library', error);
+        return new Map();
+    }
+
     return await new Promise((resolve) => {
         const results = new Map();
 
@@ -437,13 +600,14 @@ export function ensureDirectory(dirPath) {
  * @returns {Promise<[string, Buffer][]>} Array of image buffers
  */
 export async function getImageBuffers(zipFilePath) {
-    return new Promise((resolve, reject) => {
-        // Check if the zip file exists
-        if (!fs.existsSync(zipFilePath)) {
-            reject(new Error('File not found'));
-            return;
-        }
+    // Check if the zip file exists before loading yauzl
+    if (!fs.existsSync(zipFilePath)) {
+        throw new Error('File not found');
+    }
 
+    const yauzl = await getYauzl();
+
+    return new Promise((resolve, reject) => {
         const imageBuffers = [];
 
         yauzl.open(zipFilePath, { lazyEntries: true }, (err, zipfile) => {
@@ -691,21 +855,113 @@ export function generateTimestamp() {
  */
 export function removeOldBackups(directory, prefix, limit = null) {
     const MAX_BACKUPS = limit ?? Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));
+    const keepCount = Math.max(0, MAX_BACKUPS);
 
-    let files = fs.readdirSync(directory).filter(f => f.startsWith(prefix));
-    if (files.length > MAX_BACKUPS) {
-        files = files.map(f => path.join(directory, f));
-        files.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
+    const matching = fs.readdirSync(directory).filter(f => f.startsWith(prefix));
+    if (matching.length <= keepCount) {
+        return;
+    }
 
-        while (files.length > MAX_BACKUPS) {
-            const oldest = files.shift();
-            if (!oldest) {
-                break;
+    const entries = [];
+    for (const fileName of matching) {
+        const filePath = path.join(directory, fileName);
+        try {
+            const { mtimeMs } = fs.statSync(filePath);
+            entries.push({ filePath, mtimeMs });
+        } catch (err) {
+            if (err?.code !== 'ENOENT') {
+                throw err;
             }
-
-            fs.unlinkSync(oldest);
         }
     }
+
+    if (entries.length <= keepCount) {
+        return;
+    }
+
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const deleteCount = entries.length - keepCount;
+    for (let i = 0; i < deleteCount; i++) {
+        try {
+            fs.unlinkSync(entries[i].filePath);
+        } catch (err) {
+            if (err?.code !== 'ENOENT') {
+                throw err;
+            }
+        }
+    }
+}
+
+/**
+ * Asynchronously removes old backups with the given prefix from a specified directory
+ * using Schwartzian pre-stat and bounded-concurrency unlinks.
+ * @param {string} directory The root directory to remove backups from.
+ * @param {string} prefix File prefix to filter backups by.
+ * @param {number?} [maxBackups=null] Maximum number of backups to keep. If null, uses `backups.common.numberOfBackups`.
+ * @returns {Promise<void>}
+ */
+export async function removeOldBackupsAsync(directory, prefix, maxBackups = null) {
+    const MAX_BACKUPS = maxBackups ?? Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));
+    const keepCount = Math.max(0, MAX_BACKUPS);
+
+    const fileNames = await fs.promises.readdir(directory);
+    const matching = fileNames.filter(f => f.startsWith(prefix));
+    if (matching.length <= keepCount) {
+        return;
+    }
+
+    /** @type {{ filePath: string, mtimeMs: number }[]} */
+    const entries = [];
+    await runWithConcurrency(matching, 16, async (fileName) => {
+        const filePath = path.join(directory, fileName);
+        try {
+            const { mtimeMs } = await fs.promises.stat(filePath);
+            entries.push({ filePath, mtimeMs });
+        } catch (err) {
+            if (err?.code !== 'ENOENT') {
+                throw err;
+            }
+        }
+    });
+
+    if (entries.length <= keepCount) {
+        return;
+    }
+
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const toDelete = entries.slice(0, entries.length - keepCount);
+    await runWithConcurrency(toDelete, 16, async (entry) => {
+        try {
+            await fs.promises.unlink(entry.filePath);
+        } catch (err) {
+            if (err?.code !== 'ENOENT') {
+                throw err;
+            }
+        }
+    });
+}
+
+/**
+ * Checks whether a file name matches the requested media type bitmask.
+ * @param {string} file File name
+ * @param {number} type Bitwise flag representing media types to include
+ * @returns {boolean} True if matching
+ */
+function isMatchingMediaFile(file, type) {
+    const fileType = mime.lookup(file);
+    if (!fileType) {
+        return false;
+    }
+    if ((type & MEDIA_REQUEST_TYPE.IMAGE) && fileType.startsWith('image/')) {
+        return true;
+    }
+    if ((type & MEDIA_REQUEST_TYPE.VIDEO) && fileType.startsWith('video/')) {
+        return true;
+    }
+    if ((type & MEDIA_REQUEST_TYPE.AUDIO) && fileType.startsWith('audio/')) {
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -720,26 +976,11 @@ export function getImages(directoryPath, sortBy = 'name', type = MEDIA_REQUEST_T
         .readdirSync(directoryPath, { withFileTypes: true })
         .filter(dirent => dirent.isFile())
         .map(dirent => dirent.name)
-        .filter(file => {
-            const fileType = mime.lookup(file);
-            if (!fileType) {
-                return false;
-            }
-            if ((type & MEDIA_REQUEST_TYPE.IMAGE) && fileType.startsWith('image/')) {
-                return true;
-            }
-            if ((type & MEDIA_REQUEST_TYPE.VIDEO) && fileType.startsWith('video/')) {
-                return true;
-            }
-            if ((type & MEDIA_REQUEST_TYPE.AUDIO) && fileType.startsWith('audio/')) {
-                return true;
-            }
-            return false;
-        });
+        .filter(file => isMatchingMediaFile(file, type));
 
     switch (sortBy) {
         case 'name':
-            return files.sort(Intl.Collator().compare);
+            return files.sort(mediaCollator.compare);
         case 'date': {
             const mtimes = new Map();
             for (const file of files) {
@@ -757,6 +998,86 @@ export function getImages(directoryPath, sortBy = 'name', type = MEDIA_REQUEST_T
         default:
             return files;
     }
+}
+
+/**
+ * Asynchronously gets a list of media files in a directory.
+ * @param {string} dirPath Path to the directory containing the media files
+ * @param {'name' | 'date'} [sortBy='name'] Sort files by name or date
+ * @param {number} [type=MEDIA_REQUEST_TYPE.IMAGE] Bitwise flag representing media types to include
+ * @returns {Promise<string[]>} List of matching file names
+ */
+export async function getImagesAsync(dirPath, sortBy = 'name', type = MEDIA_REQUEST_TYPE.IMAGE) {
+    const dirents = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    const files = [];
+    for (const dirent of dirents) {
+        if (dirent.isFile() && isMatchingMediaFile(dirent.name, type)) {
+            files.push(dirent.name);
+        }
+    }
+
+    switch (sortBy) {
+        case 'name':
+            return files.sort(mediaCollator.compare);
+        case 'date': {
+            const mtimes = new Map();
+            await runWithConcurrency(files, 16, async (file) => {
+                try {
+                    const stat = await fs.promises.stat(path.join(dirPath, file));
+                    mtimes.set(file, stat.mtimeMs);
+                } catch (err) {
+                    if (err?.code !== 'ENOENT') {
+                        throw err;
+                    }
+                    mtimes.set(file, 0);
+                }
+            });
+            return files.sort((a, b) => mtimes.get(a) - mtimes.get(b));
+        }
+        default:
+            return files;
+    }
+}
+
+/**
+ * Attaches a keep-alive-safe client disconnect handler to an Express response.
+ * Aborts the AbortController (and optionally runs onAbort) only if the client disconnects
+ * before the response finishes, cleaning up listeners when the response finishes normally.
+ * @param {import('express').Request} _request Express request object
+ * @param {import('express').Response} response Express response object
+ * @param {AbortController} controller AbortController to abort on premature client disconnect
+ * @param {(() => any) | null} [onAbort=null] Optional callback invoked before aborting on premature close
+ * @returns {() => void} Function to detach listeners early
+ */
+export function attachClientAbort(_request, response, controller, onAbort = null) {
+    const handleClose = () => {
+        response.off('finish', handleFinish);
+        if (!response.writableEnded) {
+            if (typeof onAbort === 'function') {
+                try {
+                    const result = onAbort();
+                    if (result && typeof result.catch === 'function') {
+                        result.catch(() => { });
+                    }
+                } catch {
+                    // Ignore errors in abort callback
+                }
+            }
+            controller.abort();
+        }
+    };
+
+    const handleFinish = () => {
+        response.off('close', handleClose);
+    };
+
+    response.once('close', handleClose);
+    response.once('finish', handleFinish);
+
+    return () => {
+        response.off('close', handleClose);
+        response.off('finish', handleFinish);
+    };
 }
 
 /**
@@ -800,21 +1121,65 @@ export async function forwardFetchResponse(from, to, { transformErrorText } = {}
         return;
     }
 
-    if (from.body && to.socket) {
-        from.body.pipe(to);
+    const upstreamContentType = from.headers?.get?.('content-type') || '';
+    const hasContentType = typeof to.getHeader === 'function' ? Boolean(to.getHeader('Content-Type')) : false;
+    if (upstreamContentType && !hasContentType && typeof to.setHeader === 'function' && !to.headersSent) {
+        to.setHeader('Content-Type', upstreamContentType);
+    }
 
-        to.socket.on('close', function () {
-            if (from.body instanceof Readable) from.body.destroy(); // Close the remote stream
+    const effectiveContentType = String(
+        (typeof to.getHeader === 'function' ? to.getHeader('Content-Type') : '') || upstreamContentType,
+    ).toLowerCase();
 
-            to.end(); // End the Express response
-        });
+    if (effectiveContentType.includes('text/event-stream') && !to.headersSent) {
+        if (typeof to.setHeader === 'function') {
+            to.setHeader('Cache-Control', 'no-cache, no-transform');
+            to.setHeader('X-Accel-Buffering', 'no');
+        }
+        to.socket?.setNoDelay?.(true);
+        to.flushHeaders?.();
+    }
 
-        from.body.on('end', function () {
-            console.info('Streaming request finished');
+    if (!from.body) {
+        if (!to.writableEnded && !to.destroyed) {
             to.end();
-        });
-    } else {
-        to.end();
+        }
+        return;
+    }
+
+    if (to.writableEnded || to.destroyed) {
+        if (from.body instanceof Readable && !from.body.destroyed) {
+            from.body.destroy();
+        }
+        return;
+    }
+
+    const onClose = () => {
+        if (!to.writableEnded && from.body instanceof Readable && !from.body.destroyed) {
+            from.body.destroy();
+        }
+    };
+
+    to.once('close', onClose);
+    try {
+        await pipeline(from.body, to);
+        console.info('Streaming request finished');
+    } catch (error) {
+        const code = error?.code;
+        const name = error?.name;
+        if (code === 'ERR_STREAM_PREMATURE_CLOSE' || code === 'ECONNRESET' || name === 'AbortError') {
+            console.debug('Streaming request closed:', code || name);
+        } else {
+            console.warn('Error forwarding streaming response:', error?.message || error);
+        }
+        if (from.body instanceof Readable && !from.body.destroyed) {
+            from.body.destroy();
+        }
+        if (!to.writableEnded && !to.destroyed) {
+            to.end();
+        }
+    } finally {
+        to.off('close', onClose);
     }
 }
 
@@ -1176,7 +1541,8 @@ export function stringToBool(str) {
 export function setupLogLevel() {
     const logLevel = getConfigValue('logging.minLogLevel', LOG_LEVELS.DEBUG, 'number');
 
-    globalThis.console.debug = logLevel <= LOG_LEVELS.DEBUG ? console.debug : () => { };
+    debugLoggingEnabled = logLevel <= LOG_LEVELS.DEBUG;
+    globalThis.console.debug = debugLoggingEnabled ? console.debug : () => { };
     globalThis.console.info = logLevel <= LOG_LEVELS.INFO ? console.info : () => { };
     globalThis.console.warn = logLevel <= LOG_LEVELS.WARN ? console.warn : () => { };
     globalThis.console.error = logLevel <= LOG_LEVELS.ERROR ? console.error : () => { };
@@ -1184,6 +1550,7 @@ export function setupLogLevel() {
 
 /**
  * MemoryLimitedMap class that limits the memory usage of string values.
+ * Uses native Map insertion order for O(1) FIFO/LRU eviction.
  */
 export class MemoryLimitedMap {
     /**
@@ -1194,7 +1561,6 @@ export class MemoryLimitedMap {
         this.maxMemory = bytes.parse(cacheCapacity) ?? 0;
         this.currentMemory = 0;
         this.map = new Map();
-        this.queue = [];
     }
 
     /**
@@ -1229,25 +1595,22 @@ export class MemoryLimitedMap {
             return;
         }
 
-        // Check if the key already exists to adjust memory accordingly
+        // Check if the key already exists to adjust memory and refresh insertion order in O(1)
         if (this.map.has(key)) {
             const oldValue = this.map.get(key);
-            const oldValueSize = MemoryLimitedMap.estimateStringSize(oldValue);
-            this.currentMemory -= oldValueSize;
-            // Remove the key from its current position in the queue
-            const index = this.queue.indexOf(key);
-            if (index > -1) {
-                this.queue.splice(index, 1);
-            }
+            this.currentMemory -= MemoryLimitedMap.estimateStringSize(oldValue);
+            this.map.delete(key);
         }
 
-        // Evict oldest entries until there's enough space
-        while (this.currentMemory + newValueSize > this.maxMemory && this.queue.length > 0) {
-            const oldestKey = this.queue.shift();
-            const oldestValue = this.map.get(oldestKey);
-            const oldestValueSize = MemoryLimitedMap.estimateStringSize(oldestValue);
+        // Evict oldest entries in O(1) using Map insertion order until there's enough space
+        while (this.currentMemory + newValueSize > this.maxMemory && this.map.size > 0) {
+            const oldestEntry = this.map.entries().next().value;
+            if (!oldestEntry) {
+                break;
+            }
+            const [oldestKey, oldestValue] = oldestEntry;
             this.map.delete(oldestKey);
-            this.currentMemory -= oldestValueSize;
+            this.currentMemory -= MemoryLimitedMap.estimateStringSize(oldestValue);
         }
 
         // After eviction, check again if there's enough space
@@ -1257,7 +1620,6 @@ export class MemoryLimitedMap {
 
         // Add the new key-value pair
         this.map.set(key, value);
-        this.queue.push(key);
         this.currentMemory += newValueSize;
     }
 
@@ -1289,16 +1651,8 @@ export class MemoryLimitedMap {
             return false;
         }
         const value = this.map.get(key);
-        const valueSize = MemoryLimitedMap.estimateStringSize(value);
         this.map.delete(key);
-        this.currentMemory -= valueSize;
-
-        // Remove the key from the queue
-        const index = this.queue.indexOf(key);
-        if (index > -1) {
-            this.queue.splice(index, 1);
-        }
-
+        this.currentMemory -= MemoryLimitedMap.estimateStringSize(value);
         return true;
     }
 
@@ -1307,7 +1661,6 @@ export class MemoryLimitedMap {
      */
     clear() {
         this.map.clear();
-        this.queue = [];
         this.currentMemory = 0;
     }
 
@@ -1635,6 +1988,6 @@ export function readFirstLine(filePath) {
 export function invalidateFirefoxCache(file, request, response) {
     const mimeType = isFirefox(request) && mime.lookup(file);
     if (mimeType && mimeType.startsWith('image/')) {
-        response.setHeader('Cache-Control', 'must-understand, no-store');
+        response.setHeader('Cache-Control', 'private, no-cache');
     }
 }

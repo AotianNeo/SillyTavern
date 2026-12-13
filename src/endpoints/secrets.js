@@ -107,6 +107,30 @@ const EXPORTABLE_KEYS = [
 
 export const allowKeysExposure = !!getConfigValue('allowKeysExposure', false, 'boolean');
 
+const SECRETS_CACHE_MAX = 500;
+
+/** @type {Map<string, { mtimeMs: number, size: number, data: SecretKeys }>} */
+const secretsCache = new Map();
+
+/**
+ * Stores parsed secrets in the bounded LRU cache keyed by resolved filePath.
+ * @param {string} key Resolved secrets file path
+ * @param {number} mtimeMs File mtimeMs
+ * @param {number} size File size
+ * @param {SecretKeys} data Parsed secrets object
+ */
+function setSecretsCache(key, mtimeMs, size, data) {
+    if (secretsCache.has(key)) {
+        secretsCache.delete(key);
+    } else if (secretsCache.size >= SECRETS_CACHE_MAX) {
+        const oldestKey = secretsCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            secretsCache.delete(oldestKey);
+        }
+    }
+    secretsCache.set(key, { mtimeMs, size, data });
+}
+
 /**
  * SecretManager class to handle all secret operations
  */
@@ -117,37 +141,75 @@ export class SecretManager {
     constructor(directories) {
         this.directories = directories;
         this.filePath = path.join(directories.root, SECRETS_FILE);
+        this.cacheKey = path.resolve(this.filePath);
         this.defaultSecrets = {};
     }
 
     /**
-     * Ensures the secrets file exists, creating an empty one if necessary
+     * Reads and parses the secrets file with (mtimeMs, size)-validated caching.
+     * Returned object is the shared read-only cached view; callers that mutate MUST clone it.
      * @private
+     * @param {boolean} [createIfMissing=true] Create an empty secrets file when missing
+     * @returns {SecretKeys | null}
      */
-    _ensureSecretsFile() {
-        if (!fs.existsSync(this.filePath)) {
-            writeFileAtomicSync(this.filePath, JSON.stringify(this.defaultSecrets), 'utf-8');
+    _readSecretsFileCached(createIfMissing = true) {
+        let stat;
+        try {
+            stat = fs.statSync(this.filePath);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                secretsCache.delete(this.cacheKey);
+                if (!createIfMissing) {
+                    return null;
+                }
+                const initial = {};
+                writeFileAtomicSync(this.filePath, JSON.stringify(initial), 'utf-8');
+                try {
+                    const createdStat = fs.statSync(this.filePath);
+                    setSecretsCache(this.cacheKey, createdStat.mtimeMs, createdStat.size, initial);
+                } catch {
+                    // Ignore post-write stat error
+                }
+                return initial;
+            }
+            throw err;
         }
+
+        const cached = secretsCache.get(this.cacheKey);
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+            secretsCache.delete(this.cacheKey);
+            secretsCache.set(this.cacheKey, cached);
+            return cached.data;
+        }
+
+        const fileContents = fs.readFileSync(this.filePath, 'utf-8');
+        const parsed = /** @type {SecretKeys} */ (JSON.parse(fileContents));
+        setSecretsCache(this.cacheKey, stat.mtimeMs, stat.size, parsed);
+        return parsed;
     }
 
     /**
-     * Reads and parses the secrets file
+     * Reads and parses the secrets file, returning a fresh mutable clone.
      * @private
      * @returns {SecretKeys}
      */
     _readSecretsFile() {
-        this._ensureSecretsFile();
-        const fileContents = fs.readFileSync(this.filePath, 'utf-8');
-        return /** @type {SecretKeys} */ (JSON.parse(fileContents));
+        return structuredClone(this._readSecretsFileCached(true) || {});
     }
 
     /**
-     * Writes secrets to the file atomically
+     * Writes secrets to the file atomically and updates the in-memory cache write-through.
      * @private
      * @param {SecretKeys} secrets
      */
     _writeSecretsFile(secrets) {
         writeFileAtomicSync(this.filePath, JSON.stringify(secrets, null, 4), 'utf-8');
+        try {
+            const stat = fs.statSync(this.filePath);
+            setSecretsCache(this.cacheKey, stat.mtimeMs, stat.size, structuredClone(secrets));
+        } catch {
+            secretsCache.delete(this.cacheKey);
+        }
     }
 
     /**
@@ -229,11 +291,12 @@ export class SecretManager {
      * @param {string?} id Secret ID to delete
      */
     deleteSecret(key, id) {
-        if (!fs.existsSync(this.filePath)) {
+        const cached = this._readSecretsFileCached(false);
+        if (!cached) {
             return;
         }
 
-        const secrets = this._readSecretsFile();
+        const secrets = structuredClone(cached);
 
         if (!this._validateSecretKey(secrets, key)) {
             return;
@@ -267,11 +330,11 @@ export class SecretManager {
      * @returns {string} Secret value or empty string if not found
      */
     readSecret(key, id) {
-        if (!fs.existsSync(this.filePath)) {
+        const secrets = this._readSecretsFileCached(false);
+        if (!secrets) {
             return '';
         }
 
-        const secrets = this._readSecretsFile();
         const secretArray = secrets[key];
 
         if (Array.isArray(secretArray) && secretArray.length > 0) {
@@ -288,11 +351,12 @@ export class SecretManager {
      * @param {string} id ID of the secret to activate
      */
     rotateSecret(key, id) {
-        if (!fs.existsSync(this.filePath)) {
+        const cached = this._readSecretsFileCached(false);
+        if (!cached) {
             return;
         }
 
-        const secrets = this._readSecretsFile();
+        const secrets = structuredClone(cached);
 
         if (!this._validateSecretKey(secrets, key)) {
             return;
@@ -342,7 +406,7 @@ export class SecretManager {
      * @returns {SecretStateMap} Secret state
      */
     getSecretState() {
-        const secrets = this._readSecretsFile();
+        const secrets = this._readSecretsFileCached(true) || {};
         /** @type {SecretStateMap} */
         const state = {};
 
@@ -380,12 +444,11 @@ export class SecretManager {
      * Migrates legacy flat secrets format to new format
      */
     migrateFlatSecrets() {
-        if (!fs.existsSync(this.filePath)) {
+        const secrets = /** @type {FlatSecretKeys | null} */ (/** @type {unknown} */ (this._readSecretsFileCached(false)));
+        if (!secrets) {
             return;
         }
 
-        const fileContents = fs.readFileSync(this.filePath, 'utf8');
-        const secrets = /** @type {FlatSecretKeys} */ (JSON.parse(fileContents));
         const values = Object.values(secrets);
 
         // Check if already migrated

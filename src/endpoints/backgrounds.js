@@ -4,16 +4,48 @@ import path from 'node:path';
 import express from 'express';
 import sanitize from 'sanitize-filename';
 
-import { invalidateThumbnail } from './thumbnails.js';
+import { invalidateThumbnail } from '../thumbnail-utils.js';
 import { thumbnailDimensions, readMetadataIndex, renameMetadata, removeMetadata, getOrGenerateMetadataBatch } from './image-metadata.js';
+import * as utilModule from '../util.js';
 import { getImages } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 
 export const router = express.Router();
 
+/**
+ * Lists images asynchronously using getImagesAsync when available.
+ * @param {string} dirPath Directory path
+ * @returns {Promise<string[]>} Image filenames
+ */
+async function listImagesAsync(dirPath) {
+    if (typeof utilModule.getImagesAsync === 'function') {
+        return await utilModule.getImagesAsync(dirPath);
+    }
+    return getImages(dirPath);
+}
+
+/**
+ * Moves a file asynchronously using rename, falling back to copy+unlink on EXDEV.
+ * @param {string} src Source path
+ * @param {string} dest Destination path
+ * @returns {Promise<void>}
+ */
+async function moveFileAsync(src, dest) {
+    try {
+        await fs.promises.rename(src, dest);
+    } catch (err) {
+        if (err?.code === 'EXDEV') {
+            await fs.promises.copyFile(src, dest);
+            await fs.promises.unlink(src);
+        } else {
+            throw err;
+        }
+    }
+}
+
 router.post('/all', async function (request, response) {
     try {
-        const images = getImages(request.user.directories.backgrounds);
+        const images = await listImagesAsync(request.user.directories.backgrounds);
         const config = { width: thumbnailDimensions.bg[0], height: thumbnailDimensions.bg[1] };
 
         // Get metadata for all images to provide isAnimated flag to client
@@ -76,12 +108,16 @@ router.post('/delete', getFileNameValidationFunction('bg'), async function (requ
 
         const fileName = path.join(request.user.directories.backgrounds, sanitize(request.body.bg));
 
-        if (!fs.existsSync(fileName)) {
-            console.error('BG file not found');
-            return response.sendStatus(400);
+        try {
+            await fs.promises.unlink(fileName);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                console.error('BG file not found');
+                return response.sendStatus(400);
+            }
+            throw err;
         }
 
-        fs.unlinkSync(fileName);
         invalidateThumbnail(request.user.directories, 'bg', request.body.bg);
 
         // Remove metadata for deleted image
@@ -104,18 +140,22 @@ router.post('/rename', async function (request, response) {
         const oldFileName = path.join(request.user.directories.backgrounds, sanitize(request.body.old_bg));
         const newFileName = path.join(request.user.directories.backgrounds, sanitize(request.body.new_bg));
 
-        if (!fs.existsSync(oldFileName)) {
+        const [oldExists, newExists] = await Promise.all([
+            fs.promises.access(oldFileName).then(() => true, () => false),
+            fs.promises.access(newFileName).then(() => true, () => false),
+        ]);
+
+        if (!oldExists) {
             console.error('BG file not found');
             return response.sendStatus(400);
         }
 
-        if (fs.existsSync(newFileName)) {
+        if (newExists) {
             console.error('New BG file already exists');
             return response.sendStatus(400);
         }
 
-        fs.copyFileSync(oldFileName, newFileName);
-        fs.unlinkSync(oldFileName);
+        await moveFileAsync(oldFileName, newFileName);
         invalidateThumbnail(request.user.directories, 'bg', request.body.old_bg);
 
         // Update metadata for renamed image
@@ -138,8 +178,7 @@ router.post('/upload', async function (request, response) {
 
         const img_path = path.join(request.file.destination, request.file.filename);
         const filename = sanitize(request.file.originalname);
-        fs.copyFileSync(img_path, path.join(request.user.directories.backgrounds, filename));
-        fs.unlinkSync(img_path);
+        await moveFileAsync(img_path, path.join(request.user.directories.backgrounds, filename));
         invalidateThumbnail(request.user.directories, 'bg', filename);
 
         // Generate metadata for the new image

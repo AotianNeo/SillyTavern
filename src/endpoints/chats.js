@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,10 +7,11 @@ import process from 'node:process';
 
 import express from 'express';
 import sanitize from 'sanitize-filename';
-import { sync as writeFileAtomicSync } from 'write-file-atomic';
+import writeFileAtomic, { sync as writeFileAtomicSync } from 'write-file-atomic';
 import _ from 'lodash';
 
 import validateAvatarUrlMiddleware from '../middleware/validateFileName.js';
+import * as utilModule from '../util.js';
 import {
     getConfigValue,
     humanizedDateTime,
@@ -31,6 +33,98 @@ const checkIntegrity = !!getConfigValue('backups.chat.checkIntegrity', true, 'bo
 
 export const CHAT_BACKUPS_PREFIX = 'chat_';
 
+const CHAT_INFO_CACHE_MAX = 8000;
+const CHAT_SCAN_CHUNK_SIZE = 128 * 1024;
+
+/** @type {Map<string, { mtimeMs: number, size: number, baseInfo: ChatInfo }>} */
+const chatInfoCache = new Map();
+
+/**
+ * Maps an array with bounded async concurrency.
+ * @template T, R
+ * @param {T[]} items Input items
+ * @param {number} limit Maximum concurrent executions
+ * @param {(item: T, index: number) => Promise<R>} worker Async worker
+ * @returns {Promise<R[]>} Results in input order
+ */
+async function mapWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    if (items.length === 0) {
+        return results;
+    }
+
+    let nextIndex = 0;
+    const concurrency = Math.min(limit, items.length);
+    const workers = Array.from({ length: concurrency }, async () => {
+        while (true) {
+            const index = nextIndex++;
+            if (index >= items.length) {
+                return;
+            }
+            results[index] = await worker(items[index], index);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+
+/**
+ * Invalidates cached chat info entries for a given chat file path.
+ * @param {string} filePath Path to the chat file
+ */
+function invalidateChatInfoCache(filePath) {
+    chatInfoCache.delete(`${filePath}\x000`);
+    chatInfoCache.delete(`${filePath}\x001`);
+}
+
+/**
+ * Stores a chat info record in the bounded LRU cache.
+ * @param {string} cacheKey Cache key
+ * @param {number} mtimeMs File mtimeMs
+ * @param {number} size File size
+ * @param {ChatInfo} baseInfo Base chat info without caller additionalData
+ */
+function setChatInfoCache(cacheKey, mtimeMs, size, baseInfo) {
+    if (chatInfoCache.has(cacheKey)) {
+        chatInfoCache.delete(cacheKey);
+    } else if (chatInfoCache.size >= CHAT_INFO_CACHE_MAX) {
+        const oldestKey = chatInfoCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            chatInfoCache.delete(oldestKey);
+        }
+    }
+    chatInfoCache.set(cacheKey, { mtimeMs, size, baseInfo });
+}
+
+/**
+ * Clones a cached ChatInfo object and merges caller-provided additionalData.
+ * @param {ChatInfo} baseInfo Cached base info
+ * @param {object} additionalData Caller additional data
+ * @returns {ChatInfo} Fresh ChatInfo copy
+ */
+function cloneChatInfo(baseInfo, additionalData) {
+    const copy = { ...baseInfo };
+    if (baseInfo.chat_metadata !== undefined) {
+        copy.chat_metadata = structuredClone(baseInfo.chat_metadata);
+    }
+    return { ...copy, ...additionalData };
+}
+
+/**
+ * Prunes old backups using removeOldBackupsAsync when available, falling back to sync removeOldBackups.
+ * @param {string} directory Backups directory
+ * @param {string} prefix Filename prefix
+ * @param {number|null} [limit=null] Optional backup limit
+ * @returns {Promise<void>}
+ */
+async function pruneOldBackupsAsync(directory, prefix, limit = null) {
+    if (typeof utilModule.removeOldBackupsAsync === 'function') {
+        await utilModule.removeOldBackupsAsync(directory, prefix, limit);
+    } else {
+        removeOldBackups(directory, prefix, limit);
+    }
+}
+
 /**
  * Builds a stable filename key for a chat's backups.
  * Non-ASCII characters are replaced with underscores, so names such as CJK ones
@@ -49,14 +143,13 @@ export function getBackupKey(name) {
 }
 
 /**
- * Saves a chat to the backups directory.
+ * Synchronously saves a chat to the backups directory (used only for process exit flush).
  * @param {string} directory The user's backup directory.
  * @param {string} name The name of the chat.
- * @param {string} data The serialized chat to save.
+ * @param {string|{ sourceFilePath: string }} data The serialized chat or source file reference.
  * @param {string} backupPrefix The file prefix. Typically CHAT_BACKUPS_PREFIX.
- * @returns
  */
-function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
+function backupChatSync(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
     try {
         if (!isBackupEnabled) { return; }
         if (!fs.existsSync(directory)) {
@@ -85,24 +178,106 @@ function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
 }
 
 /**
- * @type {Map<string, import('lodash').DebouncedFunc<typeof backupChat>>}
+ * Asynchronously saves a chat to the backups directory without blocking the event loop.
+ * @param {string} directory The user's backup directory.
+ * @param {string} name The name of the chat.
+ * @param {string|{ sourceFilePath: string }} data The serialized chat or source file reference.
+ * @param {string} backupPrefix The file prefix. Typically CHAT_BACKUPS_PREFIX.
+ * @returns {Promise<void>}
  */
-const backupFunctions = new Map();
+async function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
+    try {
+        if (!isBackupEnabled) { return; }
+        let dirExists = true;
+        try {
+            await fs.promises.access(directory);
+        } catch {
+            dirExists = false;
+            console.error(`The chat couldn't be backed up because no directory exists at ${directory}!`);
+        }
+        name = getBackupKey(name);
+
+        const backupFile = path.join(directory, `${backupPrefix}${name}_${generateTimestamp()}.jsonl`);
+
+        if (typeof data === 'string') {
+            if (!dirExists) {
+                await fs.promises.mkdir(directory, { recursive: true });
+            }
+            await writeFileAtomic(backupFile, data, 'utf8');
+        } else if (data && typeof data.sourceFilePath === 'string') {
+            if (!dirExists) {
+                await fs.promises.mkdir(directory, { recursive: true });
+            }
+            await fs.promises.copyFile(data.sourceFilePath, backupFile);
+        }
+        await pruneOldBackupsAsync(directory, `${backupPrefix}${name}_`);
+        if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
+            return;
+        }
+        await pruneOldBackupsAsync(directory, backupPrefix, maxTotalChatBackups);
+    } catch (err) {
+        console.error(`Could not backup chat for ${name}`, err);
+    }
+}
 
 /**
- * Gets a backup function for a user and chat.
- * Throttling is keyed per user and chat so that rapid saves in one chat cannot
- * swallow the throttled backup of another chat saved in the same window.
+ * @typedef {object} BackupThrottleState
+ * @property {number} lastRunAt
+ * @property {NodeJS.Timeout | null} timer
+ * @property {[string, string, string|{ sourceFilePath: string }, string?] | null} pendingArgs
+ */
+
+/**
+ * @type {Map<string, BackupThrottleState>}
+ */
+const backupThrottleStates = new Map();
+
+/**
+ * Runs a per-user, per-chat throttled backup with leading-edge awaitable completion
+ * and trailing-edge unref'd timer.
  * @param {string} handle User handle
  * @param {string} name The name of the chat, as passed to backupChat
- * @returns {typeof backupChat} Backup function
+ * @returns {(directory: string, chatName: string, data: string|{ sourceFilePath: string }, backupPrefix?: string) => Promise<void>}
  */
 function getBackupFunction(handle, name) {
     const key = `${handle} ${name}`;
-    if (!backupFunctions.has(key)) {
-        backupFunctions.set(key, _.throttle(backupChat, throttleInterval, { leading: true, trailing: true }));
+    let state = backupThrottleStates.get(key);
+    if (!state) {
+        state = { lastRunAt: 0, timer: null, pendingArgs: null };
+        backupThrottleStates.set(key, state);
     }
-    return backupFunctions.get(key) || (() => { });
+
+    return async (directory, chatName, data, backupPrefix = CHAT_BACKUPS_PREFIX) => {
+        if (!isBackupEnabled) {
+            return;
+        }
+        const now = Date.now();
+        const elapsed = now - state.lastRunAt;
+        if (throttleInterval <= 0 || state.lastRunAt === 0 || elapsed >= throttleInterval) {
+            if (state.timer) {
+                clearTimeout(state.timer);
+                state.timer = null;
+            }
+            state.pendingArgs = null;
+            state.lastRunAt = now;
+            await backupChat(directory, chatName, data, backupPrefix);
+            return;
+        }
+
+        state.pendingArgs = [directory, chatName, data, backupPrefix];
+        if (!state.timer) {
+            state.timer = setTimeout(() => {
+                state.timer = null;
+                const args = state.pendingArgs;
+                state.pendingArgs = null;
+                if (args) {
+                    state.lastRunAt = Date.now();
+                    void backupChat(...args);
+                }
+            }, Math.max(0, throttleInterval - elapsed));
+            state.timer.unref?.();
+        }
+    };
 }
 
 /**
@@ -123,8 +298,16 @@ function getPreviewMessage(lastMessage) {
 }
 
 process.on('exit', () => {
-    for (const func of backupFunctions.values()) {
-        func.flush();
+    for (const state of backupThrottleStates.values()) {
+        if (state.timer) {
+            clearTimeout(state.timer);
+            state.timer = null;
+        }
+        if (state.pendingArgs) {
+            const args = state.pendingArgs;
+            state.pendingArgs = null;
+            backupChatSync(...args);
+        }
     }
 });
 
@@ -342,13 +525,19 @@ function importRisuChat(userName, characterName, jsonData) {
  * @returns {Promise<boolean>} Whether the chat is intact
  */
 async function checkChatIntegrity(filePath, integritySlug) {
-    // If the chat file doesn't exist, assume it's intact
-    if (!fs.existsSync(filePath)) {
-        return true;
+    let stats;
+    try {
+        stats = await fs.promises.stat(filePath);
+    } catch (error) {
+        // If the chat file doesn't exist, assume it's intact
+        if (error?.code === 'ENOENT') {
+            return true;
+        }
+        throw error;
     }
 
     // If the chat file is empty, there is nothing that could be lost by overwriting it
-    if (fs.statSync(filePath).size === 0) {
+    if (stats.size === 0) {
         return true;
     }
 
@@ -373,6 +562,162 @@ async function checkChatIntegrity(filePath, integritySlug) {
 
     // Check if the integrity matches
     return chatIntegrity === integritySlug;
+}
+
+/**
+ * Decodes a single line Buffer, trimming trailing CR and optional leading UTF-8 BOM.
+ * @param {Buffer | null} lineBuf Raw line bytes
+ * @param {boolean} [stripBom=false] Whether to strip a leading UTF-8 BOM
+ * @returns {string | undefined} Decoded UTF-8 string
+ */
+function decodeLineBuffer(lineBuf, stripBom = false) {
+    if (!lineBuf) {
+        return undefined;
+    }
+    let end = lineBuf.length;
+    if (end > 0 && lineBuf[end - 1] === 0x0D) {
+        end--;
+    }
+    let start = 0;
+    if (stripBom && end >= 3 && lineBuf[0] === 0xEF && lineBuf[1] === 0xBB && lineBuf[2] === 0xBF) {
+        start = 3;
+    }
+    return lineBuf.toString('utf8', start, end);
+}
+
+/**
+ * Fast raw-buffer scanner for chat JSONL files when no content matcher is needed.
+ * Counts lines via native Buffer.indexOf(0x0A) and extracts only the first and last lines.
+ * @param {string} pathToFile Path to chat file
+ * @param {boolean} withMetadata Whether to extract the first line
+ * @returns {Promise<{ vanished?: boolean, itemCounter: number, firstLine?: string, lastLine?: string, totalBytesRead: number }>}
+ */
+async function scanChatFileFast(pathToFile, withMetadata) {
+    let fh;
+    try {
+        fh = await fs.promises.open(pathToFile, 'r');
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return { vanished: true, itemCounter: 0, totalBytesRead: 0 };
+        }
+        throw error;
+    }
+
+    try {
+        const buf = Buffer.allocUnsafe(CHAT_SCAN_CHUNK_SIZE);
+        let itemCounter = 0;
+        let totalBytesRead = 0;
+        /** @type {Buffer | null} */
+        let firstLineBuf = null;
+        /** @type {Buffer | null} */
+        let lastCompleteLineBuf = null;
+        /** @type {Buffer[]} */
+        let pendingPieces = [];
+
+        while (true) {
+            const { bytesRead } = await fh.read(buf, 0, CHAT_SCAN_CHUNK_SIZE, null);
+            if (bytesRead === 0) {
+                break;
+            }
+            totalBytesRead += bytesRead;
+
+            const view = bytesRead === CHAT_SCAN_CHUNK_SIZE ? buf : buf.subarray(0, bytesRead);
+            let pos = 0;
+            let chunkLastLineStart = -1;
+            let chunkLastLineEnd = -1;
+
+            while (pos < bytesRead) {
+                const nlIdx = view.indexOf(0x0A, pos);
+                if (nlIdx === -1) {
+                    break;
+                }
+
+                if (pendingPieces.length > 0) {
+                    const endSlice = view.subarray(pos, nlIdx);
+                    if (endSlice.length > 0) {
+                        pendingPieces.push(Buffer.from(endSlice));
+                    }
+                    const completed = Buffer.concat(pendingPieces);
+                    pendingPieces = [];
+                    if (itemCounter === 0 && withMetadata) {
+                        firstLineBuf = completed;
+                    }
+                    lastCompleteLineBuf = completed;
+                    chunkLastLineStart = -1;
+                    chunkLastLineEnd = -1;
+                } else {
+                    if (itemCounter === 0 && withMetadata) {
+                        firstLineBuf = Buffer.from(view.subarray(pos, nlIdx));
+                    }
+                    chunkLastLineStart = pos;
+                    chunkLastLineEnd = nlIdx;
+                }
+
+                itemCounter++;
+                pos = nlIdx + 1;
+            }
+
+            if (chunkLastLineStart !== -1) {
+                lastCompleteLineBuf = Buffer.from(view.subarray(chunkLastLineStart, chunkLastLineEnd));
+            }
+
+            if (pos < bytesRead) {
+                pendingPieces.push(Buffer.from(view.subarray(pos, bytesRead)));
+            }
+        }
+
+        let lastLineBuf = lastCompleteLineBuf;
+        if (pendingPieces.length > 0) {
+            const trailing = pendingPieces.length === 1 ? pendingPieces[0] : Buffer.concat(pendingPieces);
+            if (itemCounter === 0 && withMetadata) {
+                firstLineBuf = trailing;
+            }
+            lastLineBuf = trailing;
+            itemCounter++;
+        }
+
+        return {
+            itemCounter,
+            firstLine: withMetadata ? decodeLineBuffer(firstLineBuf, true) : undefined,
+            lastLine: decodeLineBuffer(lastLineBuf, itemCounter === 1),
+            totalBytesRead,
+        };
+    } finally {
+        await fh.close();
+    }
+}
+
+/**
+ * Builds the finalized ChatInfo base object from parsed line data.
+ * @param {ChatInfo} baseInfo Initialized default ChatInfo object
+ * @param {string} pathToFile File path for logging
+ * @param {fs.Stats} stats File stat
+ * @param {number} itemCounter Total line count
+ * @param {string | undefined} lastLine Final line text
+ * @param {boolean} hasMatcher Whether a matcher was applied
+ * @param {boolean} hasAnyMatch Matcher result
+ * @returns {ChatInfo} Populated base info
+ */
+function finalizeChatInfo(baseInfo, pathToFile, stats, itemCounter, lastLine, hasMatcher, hasAnyMatch) {
+    if (lastLine) {
+        const jsonData = tryParse(lastLine);
+        if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {
+            baseInfo.chat_items = (itemCounter - 1);
+            baseInfo.mes = jsonData.mes || '[The message is empty]';
+            baseInfo.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();
+            baseInfo.match = hasMatcher ? hasAnyMatch : true;
+        } else {
+            // The last line is unparseable or lacks known fields (e.g. a truncated write or an external edit).
+            // Resolve a degraded preview from the stat data instead of hiding an otherwise intact chat
+            // from the chat list, search and recents.
+            console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);
+            // Exclude both the metadata line and the unreadable trailing line.
+            baseInfo.chat_items = Math.max(itemCounter - 2, 0);
+            baseInfo.mes = '[The message is empty]';
+            baseInfo.match = hasMatcher ? hasAnyMatch : true;
+        }
+    }
+    return baseInfo;
 }
 
 /**
@@ -412,12 +757,13 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
         stats = await fs.promises.stat(pathToFile);
     } catch (error) {
         if (error.code === 'ENOENT') {
+            invalidateChatInfoCache(pathToFile);
             return chatVanished();
         }
         throw error;
     }
 
-    const chatData = {
+    const baseInfo = {
         match: false,
         file_id: parsedPath.name,
         file_name: parsedPath.base,
@@ -425,12 +771,47 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
         chat_items: 0,
         mes: '[The chat is empty]',
         last_mes: stats.mtimeMs,
-        ...additionalData,
     };
 
     if (stats.size === 0) {
-        return chatData;
+        return { ...baseInfo, ...additionalData };
     }
+
+    // Fast path: no matcher — use (mtimeMs, size)-validated LRU cache + raw buffer chunk scanner
+    if (!hasMatcher) {
+        const cacheKey = `${pathToFile}\x00${withMetadata ? 1 : 0}`;
+        const cached = chatInfoCache.get(cacheKey);
+        if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+            // Refresh LRU order
+            chatInfoCache.delete(cacheKey);
+            chatInfoCache.set(cacheKey, cached);
+            return cloneChatInfo(cached.baseInfo, additionalData);
+        }
+
+        const scan = await scanChatFileFast(pathToFile, withMetadata);
+        if (scan.vanished) {
+            invalidateChatInfoCache(pathToFile);
+            return chatVanished();
+        }
+
+        if (withMetadata && scan.firstLine) {
+            const headerData = tryParse(scan.firstLine);
+            if (headerData && _.isObjectLike(headerData.chat_metadata)) {
+                baseInfo.chat_metadata = headerData.chat_metadata;
+            }
+        }
+
+        finalizeChatInfo(baseInfo, pathToFile, stats, scan.itemCounter, scan.lastLine, false, false);
+
+        // Do not cache if file was truncated to empty between stat and open
+        if (scan.totalBytesRead > 0) {
+            setChatInfoCache(cacheKey, stats.mtimeMs, stats.size, baseInfo);
+        }
+
+        return cloneChatInfo(baseInfo, additionalData);
+    }
+
+    const chatData = { ...baseInfo, ...additionalData };
 
     return new Promise((res, rej) => {
         const fileStream = fs.createReadStream(pathToFile);
@@ -464,7 +845,7 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
         let matchBuffer = [];
         rl.on('line', (line) => {
             if (withMetadata && itemCounter === 0) {
-                const jsonData = tryParse(line);
+                const jsonData = tryParse(line.replace(/^\uFEFF/, ''));
                 if (jsonData && _.isObjectLike(jsonData.chat_metadata)) {
                     chatData.chat_metadata = jsonData.chat_metadata;
                 }
@@ -484,30 +865,100 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
             lastLine = line;
         });
         rl.on('close', () => {
-            if (lastLine) {
-                const jsonData = tryParse(lastLine);
-                if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {
-                    chatData.chat_items = (itemCounter - 1);
-                    chatData.mes = jsonData.mes || '[The message is empty]';
-                    chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();
-                    chatData.match = hasMatcher ? hasAnyMatch : true;
+            finalizeChatInfo(chatData, pathToFile, stats, itemCounter, lastLine, hasMatcher, hasAnyMatch);
+            res(chatData);
+        });
+    });
+}
 
-                    res(chatData);
-                } else {
-                    // The last line is unparseable or lacks known fields (e.g. a truncated write or an external edit).
-                    // Resolve a degraded preview from the stat data instead of hiding an otherwise intact chat
-                    // from the chat list, search and recents.
-                    console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);
-                    // Exclude both the metadata line and the unreadable trailing line.
-                    chatData.chat_items = Math.max(itemCounter - 2, 0);
-                    chatData.mes = '[The message is empty]';
-                    chatData.match = hasMatcher ? hasAnyMatch : true;
-                    res(chatData);
-                }
-            } else {
-                // The file was truncated after the stat reported a non-zero size; treat it like an empty chat
-                res(chatData);
+/**
+ * Searches a chat JSONL file for all lowercase query fragments in O(L * F) time and O(1) memory,
+ * checking each message monotonically against a shrinking Set of remaining fragments.
+ * @param {string} pathToFile Path to the chat file
+ * @param {string[]} fragments Lowercase search fragments
+ * @returns {Promise<ChatInfo>} Chat info with `match` indicating fragment match result
+ */
+async function searchChatFile(pathToFile, fragments) {
+    const parsedPath = path.parse(pathToFile);
+
+    let stats;
+    try {
+        stats = await fs.promises.stat(pathToFile);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            invalidateChatInfoCache(pathToFile);
+            return { match: false };
+        }
+        throw error;
+    }
+
+    const baseInfo = {
+        match: false,
+        file_id: parsedPath.name,
+        file_name: parsedPath.base,
+        file_size: formatBytes(stats.size),
+        chat_items: 0,
+        mes: '[The chat is empty]',
+        last_mes: stats.mtimeMs,
+    };
+
+    if (stats.size === 0) {
+        return baseInfo;
+    }
+
+    const remaining = new Set(fragments);
+
+    return new Promise((res, rej) => {
+        const fileStream = fs.createReadStream(pathToFile);
+
+        fileStream.on('error', (error) => {
+            if (error?.code === 'ENOENT') {
+                res({ match: false });
+                return;
             }
+            rej(error);
+        });
+
+        const rl = readline.createInterface({
+            input: fileStream,
+            crlfDelay: Infinity,
+        });
+
+        rl.on('error', (error) => {
+            if (error?.code === 'ENOENT') {
+                res({ match: false });
+                return;
+            }
+            rej(error);
+        });
+
+        let lastLine;
+        let itemCounter = 0;
+
+        rl.on('line', (line) => {
+            if (remaining.size > 0 && itemCounter > 0) {
+                const jsonData = tryParse(line);
+                if (jsonData) {
+                    const mesLower = String(jsonData.mes || '').toLowerCase();
+                    for (const fragment of remaining) {
+                        if (mesLower.includes(fragment)) {
+                            remaining.delete(fragment);
+                        }
+                    }
+                }
+            }
+            itemCounter++;
+            lastLine = line;
+        });
+
+        rl.on('close', () => {
+            const hasAnyMatch = remaining.size === 0;
+            const cachedBase = { ...baseInfo };
+            finalizeChatInfo(cachedBase, pathToFile, stats, itemCounter, lastLine, false, false);
+            if (lastLine) {
+                setChatInfoCache(`${pathToFile}\x000`, stats.mtimeMs, stats.size, cachedBase);
+            }
+            res({ ...cachedBase, match: lastLine ? hasAnyMatch : false });
         });
     });
 }
@@ -602,6 +1053,53 @@ export async function getChatFileTailState(filePath) {
 }
 
 /**
+ * Computes file size, trailing SHA-256 hash (up to 4 KB), and trailing LF state directly from a Buffer.
+ * @param {Buffer} buf Full file buffer
+ * @returns {{ size: number, tailHash: string, endsWithNewline: boolean }}
+ */
+function computeTailStateFromBuffer(buf) {
+    const size = buf.length;
+    if (size === 0) {
+        return { size: 0, tailHash: '', endsWithNewline: false };
+    }
+    const slice = size > TAIL_HASH_BYTES ? buf.subarray(size - TAIL_HASH_BYTES) : buf;
+    const tailHash = crypto.createHash('sha256').update(slice).digest('hex');
+    return {
+        size,
+        tailHash,
+        endsWithNewline: buf[size - 1] === 0x0A,
+    };
+}
+
+/**
+ * Reads a chat JSONL file asynchronously in a single pass, returning parsed messages and tail state.
+ * @param {string} chatFilePath Full path to the chat file
+ * @returns {Promise<{ data: object[], tailState: { size: number, tailHash: string, endsWithNewline: boolean } | null }>}
+ */
+async function getChatDataWithTailState(chatFilePath) {
+    let rawBuffer;
+    try {
+        rawBuffer = await fs.promises.readFile(chatFilePath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            console.warn(`File not found: ${chatFilePath}. The chat does not exist or is empty.`);
+            return { data: [], tailState: null };
+        }
+        throw error;
+    }
+
+    if (rawBuffer.length === 0) {
+        console.warn(`File not found: ${chatFilePath}. The chat does not exist or is empty.`);
+        return { data: [], tailState: { size: 0, tailHash: '', endsWithNewline: false } };
+    }
+
+    const tailState = computeTailStateFromBuffer(rawBuffer);
+    const lines = rawBuffer.toString('utf8').split('\n');
+    const data = lines.map(line => tryParse(line)).filter(x => x);
+    return { data, tailState };
+}
+
+/**
  * Tries to save the chat data to a file, performing an integrity check if required.
  * @param {Array} chatData The chat array to save.
  * @param {string} filePath Target file path for the data.
@@ -613,7 +1111,7 @@ export async function getChatFileTailState(filePath) {
  */
 export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false, handle, cardName, backupDirectory) {
     return withChatFileLock(filePath, async () => {
-        const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\n');
+        const jsonlData = chatData?.map(m => JSON.stringify(m)).join('\n') ?? '';
 
         const doIntegrityCheck = (checkIntegrity && !skipIntegrityCheck);
         const chatIntegritySlug = doIntegrityCheck ? chatData?.[0]?.chat_metadata?.integrity : undefined;
@@ -625,23 +1123,32 @@ export async function trySaveChat(chatData, filePath, skipIntegrityCheck = false
         // A confirmed overwrite (skipIntegrityCheck === true) replaces the existing chat file,
         // which would permanently destroy the previous content. Before the file is overwritten,
         // snapshot its current bytes so the user can always restore the pre-overwrite state.
-        // This must run synchronously (bypassing the throttled backup function) to guarantee the
-        // snapshot is on disk before the overwrite below. The dedicated prefix keeps these
-        // snapshots separate from regular backups while still being listable and restorable
-        // through the backup browser (they start with the CHAT_BACKUPS_PREFIX guard).
+        // This awaits completion before the overwrite below (bypassing throttling). The dedicated
+        // prefix keeps these snapshots separate from regular backups while still being listable and
+        // restorable through the backup browser (they start with the CHAT_BACKUPS_PREFIX guard).
         if (skipIntegrityCheck) {
-            const previousContent = tryReadFileSync(filePath);
+            let previousContent = null;
+            try {
+                previousContent = await fs.promises.readFile(filePath, 'utf8');
+            } catch (error) {
+                if (error?.code !== 'ENOENT') {
+                    console.error(`Error reading ${filePath}: ${error.message}`);
+                }
+            }
             if (previousContent) {
-                backupChat(backupDirectory, cardName, previousContent, 'chat_pre_overwrite_');
+                await backupChat(backupDirectory, cardName, previousContent, 'chat_pre_overwrite_');
             }
         }
 
-        tryWriteFileSync(filePath, jsonlData);
-        getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);
-        const tailState = await getChatFileTailState(filePath);
+        await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+        const jsonlBuffer = Buffer.from(jsonlData, 'utf8');
+        await writeFileAtomic(filePath, jsonlBuffer);
+        invalidateChatInfoCache(filePath);
+        await getBackupFunction(handle, cardName)(backupDirectory, cardName, jsonlData);
+        const tailState = computeTailStateFromBuffer(jsonlBuffer);
         return {
-            file_size: tailState?.size ?? 0,
-            tail_hash: tailState?.tailHash ?? '',
+            file_size: tailState.size,
+            tail_hash: tailState.tailHash,
         };
     });
 }
@@ -694,9 +1201,10 @@ export async function tryAppendChat(messages, filePath, { expectedSize, expected
         const prefix = tailState.endsWithNewline ? '' : '\n';
         const chunk = prefix + serializedLines.join('\n');
         await fs.promises.appendFile(filePath, chunk, 'utf8');
+        invalidateChatInfoCache(filePath);
 
         const newState = await getChatFileTailState(filePath);
-        getBackupFunction(handle, cardName)(backupDirectory, cardName, { sourceFilePath: filePath });
+        await getBackupFunction(handle, cardName)(backupDirectory, cardName, { sourceFilePath: filePath });
 
         return {
             file_size: newState?.size ?? (tailState.size + Buffer.byteLength(chunk, 'utf8')),
@@ -799,11 +1307,12 @@ router.post('/get', validateAvatarUrlMiddleware, async function (request, respon
         if (!isPathUnderParent(request.user.directories.chats, directoryPath)) {
             return response.sendStatus(400);
         }
-        const chatDirExists = fs.existsSync(directoryPath);
 
-        //if no chat dir for the character is found, make one with the character name
-        if (!chatDirExists) {
-            fs.mkdirSync(directoryPath);
+        // if no chat dir for the character is found, make one with the character name
+        try {
+            await fs.promises.access(directoryPath);
+        } catch {
+            await fs.promises.mkdir(directoryPath, { recursive: true });
             return response.send({});
         }
 
@@ -814,8 +1323,7 @@ router.post('/get', validateAvatarUrlMiddleware, async function (request, respon
         const chatFileName = `${String(request.body.file_name)}.jsonl`;
         const chatFilePath = path.join(directoryPath, sanitize(chatFileName));
 
-        const data = getChatData(chatFilePath);
-        const tailState = await getChatFileTailState(chatFilePath);
+        const { data, tailState } = await getChatDataWithTailState(chatFilePath);
         if (tailState && tailState.size > 0 && tailState.tailHash) {
             response.setHeader('X-Chat-File-Size', String(tailState.size));
             response.setHeader('X-Chat-Tail-Hash', tailState.tailHash);
@@ -845,13 +1353,27 @@ router.post('/rename', validateAvatarUrlMiddleware, async function (request, res
         console.debug('Old chat name', pathToOriginalFile);
         console.debug('New chat name', pathToRenamedFile);
 
-        if (!fs.existsSync(pathToOriginalFile) || fs.existsSync(pathToRenamedFile)) {
+        const [sourceExists, destExists] = await Promise.all([
+            fs.promises.access(pathToOriginalFile).then(() => true, () => false),
+            fs.promises.access(pathToRenamedFile).then(() => true, () => false),
+        ]);
+        if (!sourceExists || destExists) {
             console.error('Either Source or Destination files are not available');
             return response.status(400).send({ error: true });
         }
 
-        fs.copyFileSync(pathToOriginalFile, pathToRenamedFile);
-        fs.unlinkSync(pathToOriginalFile);
+        try {
+            await fs.promises.rename(pathToOriginalFile, pathToRenamedFile);
+        } catch (err) {
+            if (err?.code === 'EXDEV') {
+                await fs.promises.copyFile(pathToOriginalFile, pathToRenamedFile);
+                await fs.promises.unlink(pathToOriginalFile);
+            } else {
+                throw err;
+            }
+        }
+        invalidateChatInfoCache(pathToOriginalFile);
+        invalidateChatInfoCache(pathToRenamedFile);
         console.info('Successfully renamed chat file.');
         return response.send({ ok: true, sanitizedFileName });
     } catch (error) {
@@ -874,6 +1396,7 @@ router.post('/delete', validateAvatarUrlMiddleware, function (request, response)
         }
         //Return success if the file was deleted.
         if (tryDeleteFile(chatFilePath)) {
+            invalidateChatInfoCache(chatFilePath);
             return response.send({ ok: true });
         } else {
             console.error('The chat file was not deleted.');
@@ -1078,15 +1601,25 @@ router.post('/import', validateAvatarUrlMiddleware, function (request, response)
     }
 });
 
-router.post('/group/get', (request, response) => {
-    if (!request.body || !request.body.id) {
-        return response.sendStatus(400);
+router.post('/group/get', async (request, response) => {
+    try {
+        if (!request.body || !request.body.id) {
+            return response.sendStatus(400);
+        }
+
+        const id = request.body.id;
+        const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
+
+        const { data, tailState } = await getChatDataWithTailState(chatFilePath);
+        if (tailState && tailState.size > 0 && tailState.tailHash) {
+            response.setHeader('X-Chat-File-Size', String(tailState.size));
+            response.setHeader('X-Chat-Tail-Hash', tailState.tailHash);
+        }
+        return response.send(data);
+    } catch (error) {
+        console.error(error);
+        return response.send([]);
     }
-
-    const id = request.body.id;
-    const chatFilePath = path.join(request.user.directories.groupChats, sanitize(`${id}.jsonl`));
-
-    return response.send(getChatData(chatFilePath));
 });
 
 router.post('/group/info', async (request, response) => {
@@ -1117,6 +1650,7 @@ router.post('/group/delete', (request, response) => {
 
         //Return success if the file was deleted.
         if (tryDeleteFile(chatFilePath)) {
+            invalidateChatInfoCache(chatFilePath);
             return response.send({ ok: true });
         } else {
             console.error('The group chat file was not deleted.');
@@ -1165,13 +1699,13 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
         if (group_id) {
             // Find group's chat IDs first
             const groupDir = path.join(request.user.directories.groups);
-            const groupFiles = fs.readdirSync(groupDir)
-                .filter(file => path.extname(file) === '.json');
+            const allGroupEntries = await fs.promises.readdir(groupDir);
+            const groupFiles = allGroupEntries.filter(file => path.extname(file) === '.json');
 
             let targetGroup;
             for (const groupFile of groupFiles) {
                 try {
-                    const groupData = JSON.parse(fs.readFileSync(path.join(groupDir, groupFile), 'utf8'));
+                    const groupData = JSON.parse(await fs.promises.readFile(path.join(groupDir, groupFile), 'utf8'));
                     if (groupData.id === group_id) {
                         targetGroup = groupData;
                         break;
@@ -1187,25 +1721,30 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
 
             // Find group chat files for given group ID
             const groupChatsDir = path.join(request.user.directories.groupChats);
-            chatFiles = targetGroup.chats
-                .map(chatId => path.join(groupChatsDir, sanitize(`${chatId}.jsonl`)))
-                .filter(fileName => fs.existsSync(fileName));
+            const candidateFiles = targetGroup.chats.map(chatId => path.join(groupChatsDir, sanitize(`${chatId}.jsonl`)));
+            const existingFlags = await mapWithConcurrency(candidateFiles, 16, filePath => fs.promises.access(filePath).then(() => true, () => false));
+            chatFiles = candidateFiles.filter((_, idx) => existingFlags[idx]);
         } else {
             // Regular character chat directory
             const character_name = avatar_url.replace('.png', '');
             const directoryPath = path.join(request.user.directories.chats, character_name);
 
-            if (!fs.existsSync(directoryPath)) {
-                return response.send([]);
+            let entries;
+            try {
+                entries = await fs.promises.readdir(directoryPath);
+            } catch (error) {
+                if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+                    return response.send([]);
+                }
+                throw error;
             }
 
-            chatFiles = fs.readdirSync(directoryPath)
+            chatFiles = entries
                 .filter(file => path.extname(file) === '.jsonl')
                 .map(fileName => path.join(directoryPath, fileName));
         }
 
         /**
-         * @type {SearchChatResult[]}
          * @typedef {object} SearchChatResult
          * @property {string} [file_name] - The name of the chat file
          * @property {string} [file_size] - The size of the chat file in a human-readable format
@@ -1213,47 +1752,46 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
          * @property {number|string} [last_mes] - The timestamp of the last message
          * @property {string} [preview_message] - A preview of the last message
          */
-        const results = [];
 
         /** @type {string[]} */
         const fragments = query ? query.trim().toLowerCase().split(/\s+/).filter(x => x) : [];
 
-        /** @type {ChatMatchFunction} */
-        const hasTextMatch = (textArray) => {
-            if (fragments.length === 0) {
-                return true;
-            }
-            return fragments.every(fragment => textArray.some(text => String(text ?? '').toLowerCase().includes(fragment)));
-        };
+        const matchedResults = await mapWithConcurrency(chatFiles, 16, async (chatFile) => {
+            const fileIdLower = path.parse(chatFile).name.toLowerCase();
+            const filenameMatches = fragments.length === 0 || fragments.every(fragment => fileIdLower.includes(fragment));
 
-        for (const chatFile of chatFiles) {
-            const matcher = query ? hasTextMatch : null;
-            const chatInfo = await getChatInfo(chatFile, {}, false, matcher);
-            const hasMatch = chatInfo.match || hasTextMatch([chatInfo.file_id ?? '']);
+            // Check filename match first so matching filenames hit the fast/cached getChatInfo path without scanning body lines
+            const chatInfo = (!query || filenameMatches)
+                ? await getChatInfo(chatFile, {}, false, null)
+                : await searchChatFile(chatFile, fragments);
 
             // Skip corrupted or invalid chat files
             if (!chatInfo.file_name) {
-                continue;
+                return null;
             }
+
+            const hasMatch = filenameMatches || Boolean(chatInfo.match);
 
             // Empty chats without a file name match are skipped when searching with a query
             if (query && chatInfo.chat_items === 0 && !hasMatch) {
-                continue;
+                return null;
             }
 
             // If no search query or a match was found, include the chat in results
             if (!query || hasMatch) {
-                results.push({
+                return {
                     file_name: chatInfo.file_id,
                     file_size: chatInfo.file_size,
                     message_count: chatInfo.chat_items,
                     last_mes: chatInfo.last_mes,
                     preview_message: getPreviewMessage(chatInfo.mes),
-                });
+                };
             }
-        }
 
-        return response.send(results);
+            return null;
+        });
+
+        return response.send(matchedResults.filter(Boolean));
     } catch (error) {
         console.error('Chat search error:', error);
         return response.status(500).json({ error: 'Search failed' });
@@ -1262,7 +1800,7 @@ router.post('/search', validateAvatarUrlMiddleware, async function (request, res
 
 router.post('/recent', async function (request, response) {
     try {
-        /** @typedef {{pngFile?: string, groupId?: string, filePath: string, mtime: number}} ChatFile */
+        /** @typedef {{pngFile?: string, groupId?: string, filePath: string, mtime: number, pinned?: boolean}} ChatFile */
         /** @type {ChatFile[]} */
         const allChatFiles = [];
         /** @type {import('../../public/scripts/welcome-screen.js').PinnedChat[]} */
@@ -1272,86 +1810,123 @@ router.post('/recent', async function (request, response) {
             const pngDirents = await fs.promises.readdir(request.user.directories.characters, { withFileTypes: true });
             const pngFiles = pngDirents.filter(e => e.isFile() && path.extname(e.name) === '.png').map(e => e.name);
 
-            for (const pngFile of pngFiles) {
+            await mapWithConcurrency(pngFiles, 16, async (pngFile) => {
                 const chatsDirectory = pngFile.replace('.png', '');
                 const pathToChats = path.join(request.user.directories.chats, chatsDirectory);
-                if (!fs.existsSync(pathToChats)) {
-                    continue;
+                let chatFiles;
+                try {
+                    chatFiles = await fs.promises.readdir(pathToChats);
+                } catch (err) {
+                    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                        return;
+                    }
+                    throw err;
                 }
-                const pathStats = await fs.promises.stat(pathToChats);
-                if (pathStats.isDirectory()) {
-                    const chatFiles = await fs.promises.readdir(pathToChats);
-                    const jsonlFiles = chatFiles.filter(file => path.extname(file) === '.jsonl');
 
-                    for (const file of jsonlFiles) {
-                        const filePath = path.join(pathToChats, file);
+                const jsonlFiles = chatFiles.filter(file => path.extname(file) === '.jsonl');
+                await mapWithConcurrency(jsonlFiles, 16, async (file) => {
+                    const filePath = path.join(pathToChats, file);
+                    try {
                         const stats = await fs.promises.stat(filePath);
                         allChatFiles.push({ pngFile, filePath, mtime: stats.mtimeMs });
+                    } catch (err) {
+                        if (err?.code !== 'ENOENT') {
+                            throw err;
+                        }
                     }
-                }
-            }
+                });
+            });
         };
 
         const getGroupChatFiles = async () => {
             const groupDirents = await fs.promises.readdir(request.user.directories.groups, { withFileTypes: true });
             const groups = groupDirents.filter(e => e.isFile() && path.extname(e.name) === '.json').map(e => e.name);
 
-            for (const group of groups) {
+            await mapWithConcurrency(groups, 16, async (group) => {
                 try {
                     const groupPath = path.join(request.user.directories.groups, group);
                     const groupContents = await fs.promises.readFile(groupPath, 'utf8');
                     const groupData = JSON.parse(groupContents);
 
                     if (Array.isArray(groupData.chats)) {
-                        for (const chat of groupData.chats) {
+                        await mapWithConcurrency(groupData.chats, 16, async (chat) => {
                             const filePath = path.join(request.user.directories.groupChats, sanitize(`${chat}.jsonl`));
-                            if (!fs.existsSync(filePath)) {
-                                continue;
+                            try {
+                                const stats = await fs.promises.stat(filePath);
+                                allChatFiles.push({ groupId: groupData.id, filePath, mtime: stats.mtimeMs });
+                            } catch (err) {
+                                if (err?.code !== 'ENOENT') {
+                                    throw err;
+                                }
                             }
-                            const stats = await fs.promises.stat(filePath);
-                            allChatFiles.push({ groupId: groupData.id, filePath, mtime: stats.mtimeMs });
-                        }
+                        });
                     }
-                } catch (error) {
+                } catch {
                     // Skip group files that can't be read or parsed
-                    continue;
                 }
-            }
+            });
         };
 
         const getRootChatFiles = async () => {
             const dirents = await fs.promises.readdir(request.user.directories.chats, { withFileTypes: true });
             const chatFiles = dirents.filter(e => e.isFile() && path.extname(e.name) === '.jsonl').map(e => e.name);
 
-            for (const file of chatFiles) {
+            await mapWithConcurrency(chatFiles, 16, async (file) => {
                 const filePath = path.join(request.user.directories.chats, file);
-                const stats = await fs.promises.stat(filePath);
-                allChatFiles.push({ filePath, mtime: stats.mtimeMs });
-            }
+                try {
+                    const stats = await fs.promises.stat(filePath);
+                    allChatFiles.push({ filePath, mtime: stats.mtimeMs });
+                } catch (err) {
+                    if (err?.code !== 'ENOENT') {
+                        throw err;
+                    }
+                }
+            });
         };
 
         await Promise.allSettled([getCharacterChatFiles(), getGroupChatFiles(), getRootChatFiles()]);
 
-        const max = parseInt(request.body.max ?? Number.MAX_SAFE_INTEGER) + pinnedChats.length;
-        const isPinned = (/** @type {ChatFile} */ chatFile) => pinnedChats.some(p => p.file_name === path.basename(chatFile.filePath) && (p.avatar === chatFile.pngFile || p.group === chatFile.groupId));
-        const recentChats = allChatFiles.sort((a, b) => {
-            const isAPinned = isPinned(a);
-            const isBPinned = isPinned(b);
+        // Precompute pinned keys in O(P) and tag each entry in O(N) before sorting
+        const pinnedByAvatar = new Set();
+        const pinnedByGroup = new Set();
+        for (const p of pinnedChats) {
+            if (!p || !p.file_name) {
+                continue;
+            }
+            if (p.avatar) {
+                pinnedByAvatar.add(`${p.avatar}\x00${p.file_name}`);
+            }
+            if (p.group) {
+                pinnedByGroup.add(`${p.group}\x00${p.file_name}`);
+            }
+        }
+        for (const chatFile of allChatFiles) {
+            const base = path.basename(chatFile.filePath);
+            chatFile.pinned = Boolean(
+                (chatFile.pngFile && pinnedByAvatar.has(`${chatFile.pngFile}\x00${base}`))
+                || (chatFile.groupId && pinnedByGroup.has(`${chatFile.groupId}\x00${base}`)),
+            );
+        }
 
-            if (isAPinned && !isBPinned) return -1;
-            if (!isAPinned && isBPinned) return 1;
+        const max = parseInt(request.body.max ?? Number.MAX_SAFE_INTEGER) + pinnedChats.length;
+        const recentChats = allChatFiles.sort((a, b) => {
+            if (a.pinned && !b.pinned) return -1;
+            if (!a.pinned && b.pinned) return 1;
 
             return b.mtime - a.mtime;
         }).slice(0, max);
-        const jsonFilesPromise = recentChats.map((file) => {
-            const withMetadata = !!request.body.metadata;
-            return file.groupId
-                ? getChatInfo(file.filePath, { group: file.groupId }, withMetadata)
-                : getChatInfo(file.filePath, { avatar: file.pngFile }, withMetadata);
-        });
 
-        const chatData = (await Promise.allSettled(jsonFilesPromise)).filter(x => x.status === 'fulfilled').map(x => x.value);
-        const validFiles = chatData.filter(i => i.file_name);
+        const withMetadata = !!request.body.metadata;
+        const chatData = await mapWithConcurrency(recentChats, 16, async (file) => {
+            try {
+                return file.groupId
+                    ? await getChatInfo(file.filePath, { group: file.groupId }, withMetadata)
+                    : await getChatInfo(file.filePath, { avatar: file.pngFile }, withMetadata);
+            } catch {
+                return null;
+            }
+        });
+        const validFiles = chatData.filter(i => i && i.file_name);
 
         return response.send(validFiles);
     } catch (error) {

@@ -3,15 +3,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { color, urlHostnameToIPv6, getHasIP } from './util.js';
 
-// Core Express routers already imported during server initialization
+// Core Express router already imported during server initialization
 import { router as userDataRouter } from './users.js';
-import { router as secretsRouter } from './endpoints/secrets.js';
-import { router as charactersRouter } from './endpoints/characters.js';
-import { router as chatsRouter } from './endpoints/chats.js';
-import { router as groupsRouter } from './endpoints/groups.js';
-import { router as statsRouter } from './endpoints/stats.js';
-import { router as contentManagerRouter } from './endpoints/content-manager.js';
-import { router as settingsRouter } from './endpoints/settings.js';
 
 /**
  * Mounts an Express router lazily so heavy endpoint dependency graphs (e.g. vectors, tokenizers,
@@ -147,21 +140,21 @@ export function setupPrivateEndpoints(app) {
     mountLazyRouter(app, '/api/anthropic', () => import('./endpoints/anthropic.js'));
     mountLazyRouter(app, '/api/tokenizers', () => import('./endpoints/tokenizers.js'));
     mountLazyRouter(app, '/api/presets', () => import('./endpoints/presets.js'));
-    app.use('/api/secrets', secretsRouter);
+    mountLazyRouter(app, '/api/secrets', () => import('./endpoints/secrets.js'));
     mountLazyRouter(app, '/thumbnail', () => import('./endpoints/thumbnails.js'));
     mountLazyRouter(app, '/api/novelai', () => import('./endpoints/novelai.js'));
     mountLazyRouter(app, '/api/extensions', () => import('./endpoints/extensions.js'));
     mountLazyRouter(app, '/api/assets', () => import('./endpoints/assets.js'));
     mountLazyRouter(app, '/api/files', () => import('./endpoints/files.js'));
-    app.use('/api/characters', charactersRouter);
-    app.use('/api/chats', chatsRouter);
-    app.use('/api/groups', groupsRouter);
+    mountLazyRouter(app, '/api/characters', () => import('./endpoints/characters.js'));
+    mountLazyRouter(app, '/api/chats', () => import('./endpoints/chats.js'));
+    mountLazyRouter(app, '/api/groups', () => import('./endpoints/groups.js'));
     mountLazyRouter(app, '/api/worldinfo', () => import('./endpoints/worldinfo.js'));
-    app.use('/api/stats', statsRouter);
+    mountLazyRouter(app, '/api/stats', () => import('./endpoints/stats.js'));
     mountLazyRouter(app, '/api/backgrounds', () => import('./endpoints/backgrounds.js'));
     mountLazyRouter(app, '/api/sprites', () => import('./endpoints/sprites.js'));
-    app.use('/api/content', contentManagerRouter);
-    app.use('/api/settings', settingsRouter);
+    mountLazyRouter(app, '/api/content', () => import('./endpoints/content-manager.js'));
+    mountLazyRouter(app, '/api/settings', () => import('./endpoints/settings.js'));
     mountLazyRouter(app, '/api/sd', () => import('./endpoints/stable-diffusion.js'));
     mountLazyRouter(app, '/api/horde', () => import('./endpoints/horde.js'));
     mountLazyRouter(app, '/api/vector', () => import('./endpoints/vectors.js'));

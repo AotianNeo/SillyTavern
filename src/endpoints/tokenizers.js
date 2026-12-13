@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
@@ -59,6 +60,81 @@ export const TEXT_COMPLETION_MODELS = [
 const BYTES_PER_TOKEN = 3.35;
 const IS_DOWNLOAD_ALLOWED = getConfigValue('enableDownloadableTokenizers', true, 'boolean');
 const gunzip = promisify(zlib.gunzip);
+const utf8Decoder = new TextDecoder();
+
+const KNOWN_TIKTOKEN_ENCODINGS = new Set([
+    'o200k_base',
+    'cl100k_base',
+    'p50k_base',
+    'p50k_edit',
+    'r50k_base',
+    'gpt2',
+]);
+
+const TOKEN_COUNT_CACHE_MAX_ENTRIES = 4096;
+const TOKEN_COUNT_CACHE_SALT = crypto.randomBytes(16).toString('hex');
+/** @type {Map<string, number>} */
+const tokenCountCache = new Map();
+
+/**
+ * Computes a salted SHA-256 cache key for a canonical tokenizer and input string
+ * without retaining any plaintext in memory.
+ * @param {string} canonicalTokenizer Canonical tokenizer identifier
+ * @param {string} text Input text
+ * @returns {string} Base64url-encoded SHA-256 digest
+ */
+function getTokenCountCacheKey(canonicalTokenizer, text) {
+    return crypto
+        .createHash('sha256')
+        .update(TOKEN_COUNT_CACHE_SALT)
+        .update('\0')
+        .update(canonicalTokenizer)
+        .update('\0')
+        .update(text)
+        .digest('base64url');
+}
+
+/**
+ * Gets a cached token count and promotes the entry to most-recently-used.
+ * @param {string} key Opaque cache key
+ * @returns {number | undefined}
+ */
+function getCachedTokenCount(key) {
+    const value = tokenCountCache.get(key);
+    if (value !== undefined) {
+        tokenCountCache.delete(key);
+        tokenCountCache.set(key, value);
+    }
+    return value;
+}
+
+/**
+ * Stores a token count in the bounded LRU cache.
+ * @param {string} key Opaque cache key
+ * @param {number} count Computed token count
+ */
+function setCachedTokenCount(key, count) {
+    if (tokenCountCache.has(key)) {
+        tokenCountCache.delete(key);
+    } else if (tokenCountCache.size >= TOKEN_COUNT_CACHE_MAX_ENTRIES) {
+        const oldestKey = tokenCountCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            tokenCountCache.delete(oldestKey);
+        }
+    }
+    tokenCountCache.set(key, count);
+}
+
+/**
+ * Checks whether an encoding request asked only for the token count (skipping ids and chunk decoding).
+ * @param {import('express').Request} request Express request
+ * @returns {boolean}
+ */
+function isCountOnlyRequest(request) {
+    return request.query?.countOnly === '1'
+        || request.query?.countOnly === 'true'
+        || request.body?.countOnly === true;
+}
 
 /**
  * Guesstimates the token count for a string.
@@ -155,7 +231,7 @@ async function getPathToTokenizer(model, fallbackModel) {
  */
 class SentencePieceTokenizer {
     /**
-     * @type {import('@agnai/sentencepiece-js').SentencePieceProcessor} Sentencepiece tokenizer instance
+     * @type {import('@agnai/sentencepiece-js').SentencePieceProcessor | undefined} Sentencepiece tokenizer instance
      */
     #instance;
     /**
@@ -166,6 +242,10 @@ class SentencePieceTokenizer {
      * @type {string|undefined} Path to the fallback model
      */
     #fallbackModel;
+    /**
+     * @type {Promise<import('@agnai/sentencepiece-js').SentencePieceProcessor|null> | null} In-flight load promise
+     */
+    #loadingPromise = null;
 
     /**
      * Creates a new Sentencepiece tokenizer.
@@ -178,7 +258,15 @@ class SentencePieceTokenizer {
     }
 
     /**
-     * Gets the Sentencepiece tokenizer instance.
+     * Canonical cache identifier for this tokenizer.
+     * @returns {string}
+     */
+    get cacheKey() {
+        return `sp:${this.#model}`;
+    }
+
+    /**
+     * Gets the Sentencepiece tokenizer instance with in-flight load deduplication.
      * @returns {Promise<import('@agnai/sentencepiece-js').SentencePieceProcessor|null>} Sentencepiece tokenizer instance
      */
     async get() {
@@ -186,16 +274,24 @@ class SentencePieceTokenizer {
             return this.#instance;
         }
 
-        try {
-            const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
-            this.#instance = new SentencePieceProcessor();
-            await this.#instance.load(pathToModel);
-            console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
-            return this.#instance;
-        } catch (error) {
-            console.error('Sentencepiece tokenizer failed to load: ' + this.#model, error);
-            return null;
+        if (!this.#loadingPromise) {
+            this.#loadingPromise = (async () => {
+                try {
+                    const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
+                    const instance = new SentencePieceProcessor();
+                    await instance.load(pathToModel);
+                    this.#instance = instance;
+                    console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
+                    return this.#instance;
+                } catch (error) {
+                    console.error('Sentencepiece tokenizer failed to load: ' + this.#model, error);
+                    this.#loadingPromise = null;
+                    return null;
+                }
+            })();
         }
+
+        return this.#loadingPromise;
     }
 }
 
@@ -204,7 +300,7 @@ class SentencePieceTokenizer {
  */
 class WebTokenizer {
     /**
-     * @type {Tokenizer} Web tokenizer instance
+     * @type {Tokenizer | undefined} Web tokenizer instance
      */
     #instance;
     /**
@@ -215,6 +311,10 @@ class WebTokenizer {
      * @type {string|undefined} Path to the fallback model
      */
     #fallbackModel;
+    /**
+     * @type {Promise<Tokenizer|null> | null} In-flight load promise
+     */
+    #loadingPromise = null;
 
     /**
      * Creates a new Web tokenizer.
@@ -227,7 +327,15 @@ class WebTokenizer {
     }
 
     /**
-     * Gets the Web tokenizer instance.
+     * Canonical cache identifier for this tokenizer.
+     * @returns {string}
+     */
+    get cacheKey() {
+        return `wt:${this.#model}`;
+    }
+
+    /**
+     * Gets the Web tokenizer instance with in-flight load deduplication.
      * @returns {Promise<Tokenizer|null>} Web tokenizer instance
      */
     async get() {
@@ -235,16 +343,24 @@ class WebTokenizer {
             return this.#instance;
         }
 
-        try {
-            const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
-            const fileBuffer = await fs.promises.readFile(pathToModel);
-            this.#instance = await Tokenizer.fromJSON(fileBuffer);
-            console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
-            return this.#instance;
-        } catch (error) {
-            console.error('Web tokenizer failed to load: ' + this.#model, error);
-            return null;
+        if (!this.#loadingPromise) {
+            this.#loadingPromise = (async () => {
+                try {
+                    const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
+                    const fileBuffer = await fs.promises.readFile(pathToModel);
+                    const instance = await Tokenizer.fromJSON(fileBuffer);
+                    this.#instance = instance;
+                    console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
+                    return this.#instance;
+                } catch (error) {
+                    console.error('Web tokenizer failed to load: ' + this.#model, error);
+                    this.#loadingPromise = null;
+                    return null;
+                }
+            })();
         }
+
+        return this.#loadingPromise;
     }
 }
 
@@ -293,16 +409,16 @@ export function getSentencepiceTokenizer(model) {
         return spp_llama;
     }
 
+    if (model.includes('nerdstash_v2')) {
+        return spp_nerd_v2;
+    }
+
     if (model.includes('nerdstash')) {
         return spp_nerd;
     }
 
     if (model.includes('mistral')) {
         return spp_mistral;
-    }
-
-    if (model.includes('nerdstash_v2')) {
-        return spp_nerd_v2;
     }
 
     if (model.includes('yi')) {
@@ -358,53 +474,76 @@ export function getWebTokenizer(model) {
 }
 
 /**
- * Counts the token ids for the given text using the Sentencepiece tokenizer.
- * @param {SentencePieceTokenizer} tokenizer Sentencepiece tokenizer
- * @param {string} text Text to tokenize
- * @returns { Promise<{ids: number[], count: number}> } Tokenization result
+ * Counts tokens for text using a loaded SentencePiece instance with LRU caching.
+ * @param {import('@agnai/sentencepiece-js').SentencePieceProcessor} instance Loaded processor
+ * @param {string} canonicalKey Canonical tokenizer cache key
+ * @param {string} text Text to count
+ * @returns {number} Token count
  */
-async function countSentencepieceTokens(tokenizer, text) {
-    const instance = await tokenizer?.get();
-
-    // Fallback to strlen estimation
-    if (!instance) {
-        return {
-            ids: [],
-            count: guesstimate(text),
-        };
+function countSentencepieceTextCached(instance, canonicalKey, text) {
+    const cacheKey = getTokenCountCacheKey(canonicalKey, text);
+    const cached = getCachedTokenCount(cacheKey);
+    if (cached !== undefined) {
+        return cached;
     }
-
-    let cleaned = text; // cleanText(text); <-- cleaning text can result in an incorrect tokenization
-
-    let ids = instance.encodeIds(cleaned);
-    return {
-        ids,
-        count: ids.length,
-    };
+    const count = instance.encodeIds(text).length;
+    setCachedTokenCount(cacheKey, count);
+    return count;
 }
 
 /**
- * Counts the tokens in the given array of objects using the Sentencepiece tokenizer.
- * @param {SentencePieceTokenizer} tokenizer
- * @param {object[]} array Array of objects to tokenize
- * @returns {Promise<number>} Number of tokens
+ * Counts tokens for text using a loaded WebTokenizer instance with LRU caching.
+ * @param {Tokenizer} instance Loaded tokenizer
+ * @param {string} canonicalKey Canonical tokenizer cache key
+ * @param {string} text Text to count
+ * @returns {number} Token count
  */
-async function countSentencepieceArrayTokens(tokenizer, array) {
-    const jsonBody = array.flatMap(x => Object.values(x)).join('\n\n');
-    const result = await countSentencepieceTokens(tokenizer, jsonBody);
-    const num_tokens = result.count;
-    return num_tokens;
+function countWebTokenizerTextCached(instance, canonicalKey, text) {
+    const cacheKey = getTokenCountCacheKey(canonicalKey, text);
+    const cached = getCachedTokenCount(cacheKey);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const count = instance.encode(text).length;
+    setCachedTokenCount(cacheKey, count);
+    return count;
 }
 
-async function getTiktokenChunks(tokenizer, ids) {
-    const decoder = new TextDecoder();
-    const chunks = [];
+/**
+ * Counts tokens for text using a Tiktoken instance with LRU caching.
+ * @param {import('tiktoken').Tiktoken} tokenizer Tiktoken instance
+ * @param {string} encodingName Canonical BPE encoding name
+ * @param {any} text Text to count
+ * @returns {number} Token count
+ */
+function countTiktokenTextCached(tokenizer, encodingName, text) {
+    if (typeof text !== 'string') {
+        return tokenizer.encode(text).length;
+    }
+    const cacheKey = getTokenCountCacheKey(`tiktoken:${encodingName}`, text);
+    const cached = getCachedTokenCount(cacheKey);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const count = tokenizer.encode(text).length;
+    setCachedTokenCount(cacheKey, count);
+    return count;
+}
+
+/**
+ * Decodes each token ID into its string chunk using a single reused Uint32Array.
+ * @param {import('tiktoken').Tiktoken} tokenizer Tiktoken instance
+ * @param {number[] | Uint32Array} ids Token IDs
+ * @returns {string[]} Decoded token chunks
+ */
+function getTiktokenChunks(tokenizer, ids) {
+    const chunks = new Array(ids.length);
+    const single = new Uint32Array(1);
 
     for (let i = 0; i < ids.length; i++) {
-        const id = ids[i];
-        const chunkTextBytes = await tokenizer.decode(new Uint32Array([id]));
-        const chunkText = decoder.decode(chunkTextBytes);
-        chunks.push(chunkText);
+        single[0] = ids[i];
+        const chunkTextBytes = tokenizer.decode(single);
+        chunks[i] = utf8Decoder.decode(chunkTextBytes);
     }
 
     return chunks;
@@ -526,14 +665,33 @@ export function getTokenizerModel(requestModel) {
     return 'gpt-3.5-turbo';
 }
 
+/**
+ * Resolves a model alias to its canonical Tiktoken BPE encoding name so aliases share one WASM instance.
+ * @param {string} model Model or encoding name
+ * @returns {string} Canonical encoding name
+ */
+function getTiktokenEncodingName(model) {
+    if (KNOWN_TIKTOKEN_ENCODINGS.has(model)) {
+        return model;
+    }
+    try {
+        return tiktoken.get_encoding_name_for_model(model);
+    } catch {
+        return model;
+    }
+}
+
 export function getTiktokenTokenizer(model) {
-    if (tokenizersCache[model]) {
-        return tokenizersCache[model];
+    const encodingName = getTiktokenEncodingName(model);
+    if (tokenizersCache[encodingName]) {
+        return tokenizersCache[encodingName];
     }
 
-    const tokenizer = tiktoken.encoding_for_model(model);
-    console.info('Instantiated the tokenizer for', model);
-    tokenizersCache[model] = tokenizer;
+    const tokenizer = KNOWN_TIKTOKEN_ENCODINGS.has(encodingName)
+        ? tiktoken.get_encoding(encodingName)
+        : tiktoken.encoding_for_model(model);
+    console.info('Instantiated the tokenizer for', encodingName);
+    tokenizersCache[encodingName] = tokenizer;
     return tokenizer;
 }
 
@@ -567,6 +725,7 @@ function createSentencepieceEncodingHandler(tokenizer) {
      * @param {import('express').Response} response
      */
     return async function (request, response) {
+        const countOnly = isCountOnlyRequest(request);
         try {
             if (!request.body) {
                 return response.sendStatus(400);
@@ -574,12 +733,24 @@ function createSentencepieceEncodingHandler(tokenizer) {
 
             const text = request.body.text || '';
             const instance = await tokenizer?.get();
-            const { ids, count } = await countSentencepieceTokens(tokenizer, text);
-            const chunks = instance?.encodePieces(text);
-            return response.send({ ids, count, chunks });
+
+            if (countOnly) {
+                const count = instance
+                    ? countSentencepieceTextCached(instance, tokenizer.cacheKey, text)
+                    : guesstimate(text);
+                return response.send({ count });
+            }
+
+            if (!instance) {
+                return response.send({ ids: [], count: guesstimate(text), chunks: undefined });
+            }
+
+            const ids = instance.encodeIds(text);
+            const chunks = instance.encodePieces(text);
+            return response.send({ ids, count: ids.length, chunks });
         } catch (error) {
             console.error(error);
-            return response.send({ ids: [], count: 0, chunks: [] });
+            return response.send(countOnly ? { count: 0 } : { ids: [], count: 0, chunks: [] });
         }
     };
 }
@@ -627,19 +798,27 @@ function createTiktokenEncodingHandler(modelId) {
      * @param {import('express').Response} response
      */
     return async function (request, response) {
+        const countOnly = isCountOnlyRequest(request);
         try {
             if (!request.body) {
                 return response.sendStatus(400);
             }
 
             const text = request.body.text || '';
+            const encodingName = getTiktokenEncodingName(modelId);
             const tokenizer = getTiktokenTokenizer(modelId);
-            const tokens = Object.values(tokenizer.encode(text));
-            const chunks = await getTiktokenChunks(tokenizer, tokens);
+
+            if (countOnly) {
+                const count = countTiktokenTextCached(tokenizer, encodingName, text);
+                return response.send({ count });
+            }
+
+            const tokens = Array.from(tokenizer.encode(text));
+            const chunks = getTiktokenChunks(tokenizer, tokens);
             return response.send({ ids: tokens, count: tokens.length, chunks });
         } catch (error) {
             console.error(error);
-            return response.send({ ids: [], count: 0, chunks: [] });
+            return response.send(countOnly ? { count: 0 } : { ids: [], count: 0, chunks: [] });
         }
     };
 }
@@ -664,7 +843,7 @@ function createTiktokenDecodingHandler(modelId) {
             const ids = request.body.ids || [];
             const tokenizer = getTiktokenTokenizer(modelId);
             const textBytes = tokenizer.decode(new Uint32Array(ids));
-            const text = new TextDecoder().decode(textBytes);
+            const text = utf8Decoder.decode(textBytes);
             return response.send({ text });
         } catch (error) {
             console.error(error);
@@ -685,6 +864,7 @@ function createWebTokenizerEncodingHandler(tokenizer) {
      * @param {import('express').Response} response
      */
     return async function (request, response) {
+        const countOnly = isCountOnlyRequest(request);
         try {
             if (!request.body) {
                 return response.sendStatus(400);
@@ -693,12 +873,18 @@ function createWebTokenizerEncodingHandler(tokenizer) {
             const text = request.body.text || '';
             const instance = await tokenizer?.get();
             if (!instance) throw new Error('Failed to load the Web tokenizer');
+
+            if (countOnly) {
+                const count = countWebTokenizerTextCached(instance, tokenizer.cacheKey, text);
+                return response.send({ count });
+            }
+
             const tokens = Array.from(instance.encode(text));
             const chunks = getWebTokenizersChunks(instance, tokens);
             return response.send({ ids: tokens, count: tokens.length, chunks });
         } catch (error) {
             console.error(error);
-            return response.send({ ids: [], count: 0, chunks: [] });
+            return response.send(countOnly ? { count: 0 } : { ids: [], count: 0, chunks: [] });
         }
     };
 }
@@ -836,7 +1022,7 @@ router.post('/openai/encode', async function (req, res) {
         return handler(req, res);
     } catch (error) {
         console.error(error);
-        return res.send({ ids: [], count: 0, chunks: [] });
+        return res.send(isCountOnlyRequest(req) ? { count: 0 } : { ids: [], count: 0, chunks: [] });
     }
 });
 
@@ -913,7 +1099,28 @@ router.post('/openai/decode', async function (req, res) {
     }
 });
 
+const openaiCountWebTokenizers = {
+    'claude': claude_tokenizer,
+    'llama3': llama3_tokenizer,
+    'llama-3': llama3_tokenizer,
+    'qwen2': qwen2Tokenizer,
+    'command-r': commandRTokenizer,
+    'command-a': commandATokenizer,
+    'nemo': nemoTokenizer,
+    'deepseek': deepseekTokenizer,
+};
+
+const openaiCountSentencepieceTokenizers = {
+    'llama': spp_llama,
+    'mistral': spp_mistral,
+    'yi': spp_yi,
+    'gemma': spp_gemma,
+    'gemini': spp_gemma,
+    'jamba': spp_jamba,
+};
+
 router.post('/openai/count', async function (req, res) {
+    const perMessage = req.query?.perMessage === '1' || req.query?.perMessage === 'true';
     try {
         if (!req.body) return res.sendStatus(400);
 
@@ -921,91 +1128,83 @@ router.post('/openai/count', async function (req, res) {
         const queryModel = String(req.query.model || '');
         const model = getTokenizerModel(queryModel);
 
-        if (model === 'claude') {
-            const instance = await claude_tokenizer.get();
-            if (!instance) throw new Error('Failed to load the Claude tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
+        if (Object.hasOwn(openaiCountWebTokenizers, model)) {
+            const tokenizer = openaiCountWebTokenizers[model];
+            const instance = await tokenizer.get();
+            if (!instance) throw new Error(`Failed to load the ${model} tokenizer`);
+
+            if (perMessage) {
+                const counts = req.body.map((msg) => {
+                    const text = Object.values(msg).join('\n\n');
+                    return countWebTokenizerTextCached(instance, tokenizer.cacheKey, text);
+                });
+                const total = counts.reduce((acc, count) => acc + count, 0);
+                return res.send({ counts, total });
+            }
+
+            const jsonBody = req.body.flatMap(x => Object.values(x)).join('\n\n');
+            num_tokens = countWebTokenizerTextCached(instance, tokenizer.cacheKey, jsonBody);
             return res.send({ 'token_count': num_tokens });
         }
 
-        if (model === 'llama3' || model === 'llama-3') {
-            const instance = await llama3_tokenizer.get();
-            if (!instance) throw new Error('Failed to load the Llama3 tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
+        if (Object.hasOwn(openaiCountSentencepieceTokenizers, model)) {
+            const tokenizer = openaiCountSentencepieceTokenizers[model];
+            const instance = await tokenizer.get();
+
+            if (perMessage) {
+                const counts = req.body.map((msg) => {
+                    const text = Object.values(msg).join('\n\n');
+                    return instance
+                        ? countSentencepieceTextCached(instance, tokenizer.cacheKey, text)
+                        : guesstimate(text);
+                });
+                const total = counts.reduce((acc, count) => acc + count, 0);
+                return res.send({ counts, total });
+            }
+
+            const jsonBody = req.body.flatMap(x => Object.values(x)).join('\n\n');
+            num_tokens = instance
+                ? countSentencepieceTextCached(instance, tokenizer.cacheKey, jsonBody)
+                : guesstimate(jsonBody);
             return res.send({ 'token_count': num_tokens });
         }
 
-        if (model === 'llama') {
-            num_tokens = await countSentencepieceArrayTokens(spp_llama, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'mistral') {
-            num_tokens = await countSentencepieceArrayTokens(spp_mistral, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'yi') {
-            num_tokens = await countSentencepieceArrayTokens(spp_yi, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'gemma' || model === 'gemini') {
-            num_tokens = await countSentencepieceArrayTokens(spp_gemma, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'jamba') {
-            num_tokens = await countSentencepieceArrayTokens(spp_jamba, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'qwen2') {
-            const instance = await qwen2Tokenizer.get();
-            if (!instance) throw new Error('Failed to load the Qwen2 tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'command-r') {
-            const instance = await commandRTokenizer.get();
-            if (!instance) throw new Error('Failed to load the Command-R tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'command-a') {
-            const instance = await commandATokenizer.get();
-            if (!instance) throw new Error('Failed to load the Command-A tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'nemo') {
-            const instance = await nemoTokenizer.get();
-            if (!instance) throw new Error('Failed to load the Nemo tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        if (model === 'deepseek') {
-            const instance = await deepseekTokenizer.get();
-            if (!instance) throw new Error('Failed to load the DeepSeek tokenizer');
-            num_tokens = countWebTokenizerTokens(instance, req.body);
-            return res.send({ 'token_count': num_tokens });
-        }
-
-        const tokensPerName = queryModel.includes('gpt-3.5-turbo-0301') ? -1 : 1;
-        const tokensPerMessage = queryModel.includes('gpt-3.5-turbo-0301') ? 4 : 3;
+        const isGpt350301 = queryModel.includes('gpt-3.5-turbo-0301');
+        const tokensPerName = isGpt350301 ? -1 : 1;
+        const tokensPerMessage = isGpt350301 ? 4 : 3;
         const tokensPadding = 3;
+        // NB: Since 2023-10-14, the GPT-3.5 Turbo 0301 model shoves in 7-9 extra tokens to every message.
+        // More details: https://community.openai.com/t/gpt-3-5-turbo-0301-showing-different-behavior-suddenly/431326/14
+        const extra0301 = isGpt350301 ? 9 : 0;
 
+        const encodingName = getTiktokenEncodingName(model);
         const tokenizer = getTiktokenTokenizer(model);
+
+        if (perMessage) {
+            const counts = req.body.map((msg) => {
+                let messageTokens = 0;
+                try {
+                    messageTokens += tokensPerMessage;
+                    for (const [key, value] of Object.entries(msg)) {
+                        messageTokens += countTiktokenTextCached(tokenizer, encodingName, value);
+                        if (key == 'name') {
+                            messageTokens += tokensPerName;
+                        }
+                    }
+                } catch {
+                    console.warn('Error tokenizing message:', msg);
+                }
+                return messageTokens + tokensPadding + extra0301;
+            });
+            const total = counts.reduce((acc, count) => acc + count, 0);
+            return res.send({ counts, total });
+        }
 
         for (const msg of req.body) {
             try {
                 num_tokens += tokensPerMessage;
                 for (const [key, value] of Object.entries(msg)) {
-                    num_tokens += tokenizer.encode(value).length;
+                    num_tokens += countTiktokenTextCached(tokenizer, encodingName, value);
                     if (key == 'name') {
                         num_tokens += tokensPerName;
                     }
@@ -1014,13 +1213,7 @@ router.post('/openai/count', async function (req, res) {
                 console.warn('Error tokenizing message:', msg);
             }
         }
-        num_tokens += tokensPadding;
-
-        // NB: Since 2023-10-14, the GPT-3.5 Turbo 0301 model shoves in 7-9 extra tokens to every message.
-        // More details: https://community.openai.com/t/gpt-3-5-turbo-0301-showing-different-behavior-suddenly/431326/14
-        if (queryModel.includes('gpt-3.5-turbo-0301')) {
-            num_tokens += 9;
-        }
+        num_tokens += tokensPadding + extra0301;
 
         // not needed for cached tokenizers
         //tokenizer.free();
@@ -1028,6 +1221,11 @@ router.post('/openai/count', async function (req, res) {
         res.send({ 'token_count': num_tokens });
     } catch (error) {
         console.error('An error counting tokens, using fallback estimation method', error);
+        if (perMessage && Array.isArray(req.body)) {
+            const counts = req.body.map(msg => guesstimate(JSON.stringify(msg)));
+            const total = counts.reduce((acc, count) => acc + count, 0);
+            return res.send({ counts, total });
+        }
         const jsonBody = JSON.stringify(req.body);
         const num_tokens = guesstimate(jsonBody);
         res.send({ 'token_count': num_tokens });

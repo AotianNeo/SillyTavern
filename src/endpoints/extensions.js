@@ -6,7 +6,7 @@ import sanitize from 'sanitize-filename';
 import { CheckRepoActions, default as simpleGit } from 'simple-git';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
-import { color, getConfigValue, isValidUrl } from '../util.js';
+import { color, getConfigValue, isDebugLoggingEnabled, isValidUrl } from '../util.js';
 import { extensionsEnabledFeatureGuard } from '../express-common.js';
 import { createGitClient } from '../git/client.js';
 
@@ -477,48 +477,93 @@ router.get('/discover', function (request, response) {
     }
 
     /**
+     * Reads and parses an extension's manifest.json if present.
      * A directory without a manifest.json is not a usable extension: typically a leftover
      * from a manual deletion (e.g. a locked .git directory on Windows). Listing it would
      * make the client report a ghost extension and request its manifest in vain on every load.
      * @param {string} parentDirectory Directory containing extension folders
      * @param {string} folder Extension folder name
-     * @returns {boolean} Whether the folder contains a manifest
+     * @returns {{ exists: boolean, manifest?: object }} Presence flag and optional parsed manifest
      */
-    const hasManifest = (parentDirectory, folder) => {
-        const manifestExists = fs.existsSync(path.join(parentDirectory, folder, 'manifest.json'));
-        if (!manifestExists) {
-            console.warn(color.yellow(`Extension folder "${path.join(parentDirectory, folder)}" has no manifest.json and was skipped. Remove the folder to get rid of this warning.`));
+    const readManifest = (parentDirectory, folder) => {
+        const manifestPath = path.join(parentDirectory, folder, 'manifest.json');
+        let raw;
+        try {
+            raw = fs.readFileSync(manifestPath, 'utf8');
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                console.warn(color.yellow(`Extension folder "${path.join(parentDirectory, folder)}" has no manifest.json and was skipped. Remove the folder to get rid of this warning.`));
+                return { exists: false };
+            }
+            return { exists: true };
         }
-        return manifestExists;
+
+        try {
+            const manifest = JSON.parse(raw);
+            if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
+                return { exists: true, manifest };
+            }
+        } catch (error) {
+            console.warn(color.yellow(`Failed to parse manifest.json for extension "${path.join(parentDirectory, folder)}": ${error.message}`));
+        }
+        return { exists: true };
+    };
+
+    /**
+     * Discovers extensions inside a parent directory and inlines valid manifest objects.
+     * @param {string} parentDirectory Parent directory to scan
+     * @param {'system' | 'local' | 'global'} type Extension scope type
+     * @param {string} [namePrefix=''] Optional prefix for returned extension names
+     * @returns {{ type: string, name: string, manifest?: object }[]}
+     */
+    const discoverInDir = (parentDirectory, type, namePrefix = '') => {
+        const discovered = [];
+        for (const dirent of fs.readdirSync(parentDirectory, { withFileTypes: true })) {
+            const folder = dirent.name;
+            if (type === 'system' && folder === 'third-party') {
+                continue;
+            }
+            let isDir = dirent.isDirectory();
+            if (!isDir && dirent.isSymbolicLink()) {
+                try {
+                    isDir = fs.statSync(path.join(parentDirectory, folder)).isDirectory();
+                } catch {
+                    continue;
+                }
+            }
+            if (!isDir) {
+                continue;
+            }
+            const { exists, manifest } = readManifest(parentDirectory, folder);
+            if (!exists) {
+                continue;
+            }
+            const entry = { type, name: `${namePrefix}${folder}` };
+            if (manifest) {
+                entry.manifest = manifest;
+            }
+            discovered.push(entry);
+        }
+        return discovered;
     };
 
     // Get all folders in system extensions folder, excluding third-party
-    const builtInExtensions = fs
-        .readdirSync(PUBLIC_DIRECTORIES.extensions)
-        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.extensions, f)).isDirectory())
-        .filter(f => f !== 'third-party')
-        .filter(f => hasManifest(PUBLIC_DIRECTORIES.extensions, f))
-        .map(f => ({ type: 'system', name: f }));
+    const builtInExtensions = discoverInDir(PUBLIC_DIRECTORIES.extensions, 'system');
 
     // Get all folders in local extensions folder
-    const userExtensions = fs
-        .readdirSync(path.join(request.user.directories.extensions))
-        .filter(f => fs.statSync(path.join(request.user.directories.extensions, f)).isDirectory())
-        .filter(f => hasManifest(request.user.directories.extensions, f))
-        .map(f => ({ type: 'local', name: `third-party/${f}` }));
+    const userExtensions = discoverInDir(path.join(request.user.directories.extensions), 'local', 'third-party/');
+    const userExtensionNames = new Set(userExtensions.map(e => e.name));
 
     // Get all folders in global extensions folder
     // In case of a conflict, the extension will be loaded from the user folder
-    const globalExtensions = fs
-        .readdirSync(PUBLIC_DIRECTORIES.globalExtensions)
-        .filter(f => fs.statSync(path.join(PUBLIC_DIRECTORIES.globalExtensions, f)).isDirectory())
-        .filter(f => hasManifest(PUBLIC_DIRECTORIES.globalExtensions, f))
-        .map(f => ({ type: 'global', name: `third-party/${f}` }))
-        .filter(f => !userExtensions.some(e => e.name === f.name));
+    const globalExtensions = discoverInDir(PUBLIC_DIRECTORIES.globalExtensions, 'global', 'third-party/')
+        .filter(e => !userExtensionNames.has(e.name));
 
     // Combine all extensions
     const allExtensions = [...builtInExtensions, ...userExtensions, ...globalExtensions];
-    console.debug('Extensions available for', request.user.profile.handle, allExtensions);
+    if (isDebugLoggingEnabled()) {
+        console.debug('Extensions available for', request.user.profile.handle, allExtensions);
+    }
 
     return response.send(allExtensions);
 });

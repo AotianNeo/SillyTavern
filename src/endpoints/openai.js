@@ -6,7 +6,16 @@ import FormData from 'form-data';
 import express from 'express';
 import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../custom-auth.js';
 
-import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, delay } from '../util.js';
+import {
+    attachClientAbort,
+    delay,
+    excludeKeysByYaml,
+    forwardFetchResponse,
+    getConfigValue,
+    isDebugLoggingEnabled,
+    mergeObjectWithYaml,
+    trimV1,
+} from '../util.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { readSecret, SECRET_KEYS } from './secrets.js';
 import { POLLINATIONS_ENDPOINT } from '../constants.js';
@@ -238,7 +247,9 @@ router.post('/caption-image', async (request, response) => {
         }
 
         setAdditionalHeaders(request, { headers }, apiUrl);
-        console.debug('Multimodal captioning request', redactCustomKey(customAuth, body));
+        if (isDebugLoggingEnabled()) {
+            console.debug('Multimodal captioning request', redactCustomKey(customAuth, body));
+        }
 
         const result = await fetch(apiUrl, {
             method: 'POST',
@@ -312,12 +323,15 @@ router.post('/generate-voice', async (request, response) => {
             return response.status(500).send(text);
         }
 
-        const buffer = await result.arrayBuffer();
         response.setHeader('Content-Type', 'audio/mpeg');
-        return response.send(Buffer.from(buffer));
+        await forwardFetchResponse(result, response);
     } catch (error) {
         console.error('OpenAI TTS generation failed', error);
-        response.status(500).send('Internal server error');
+        if (!response.headersSent) {
+            response.status(500).send('Internal server error');
+        } else if (!response.writableEnded) {
+            response.end();
+        }
     }
 });
 
@@ -378,12 +392,15 @@ router.post('/electronhub/generate-voice', async (request, response) => {
         }
 
         const contentType = result.headers.get('content-type') || 'audio/mpeg';
-        const buffer = await result.arrayBuffer();
         response.setHeader('Content-Type', contentType);
-        return response.send(Buffer.from(buffer));
+        await forwardFetchResponse(result, response);
     } catch (error) {
         console.error('ElectronHub TTS generation failed', error);
-        response.status(500).send('Internal server error');
+        if (!response.headersSent) {
+            response.status(500).send('Internal server error');
+        } else if (!response.writableEnded) {
+            response.end();
+        }
     }
 });
 
@@ -453,12 +470,15 @@ router.post('/chutes/generate-voice', async (request, response) => {
         }
 
         const contentType = result.headers.get('content-type') || 'audio/mpeg';
-        const buffer = await result.arrayBuffer();
         response.setHeader('Content-Type', contentType);
-        return response.send(Buffer.from(buffer));
+        await forwardFetchResponse(result, response);
     } catch (error) {
         console.error('Chutes TTS generation failed', error);
-        response.status(500).send('Internal server error');
+        if (!response.headersSent) {
+            response.status(500).send('Internal server error');
+        } else if (!response.writableEnded) {
+            response.end();
+        }
     }
 });
 
@@ -657,10 +677,7 @@ router.post('/generate-image', async (request, response) => {
 router.post('/generate-video', async (request, response) => {
     try {
         const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
+        attachClientAbort(request, response, controller);
 
         const key = readSecret(request.user.directories, SECRET_KEYS.OPENAI);
 
@@ -788,12 +805,15 @@ custom.post('/generate-voice', async (request, response) => {
             return response.status(500).send(text);
         }
 
-        const buffer = await result.arrayBuffer();
         response.setHeader('Content-Type', 'audio/mpeg');
-        return response.send(Buffer.from(buffer));
+        await forwardFetchResponse(result, response);
     } catch (error) {
         console.error('OpenAI TTS generation failed', error);
-        response.status(500).send('Internal server error');
+        if (!response.headersSent) {
+            response.status(500).send('Internal server error');
+        } else if (!response.writableEnded) {
+            response.end();
+        }
     }
 });
 
@@ -846,7 +866,7 @@ function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
                 return response.status(500).send(text);
             }
 
-            fs.unlinkSync(request.file.path);
+            await fs.promises.unlink(request.file.path);
             const data = await result.json();
             console.debug(`${providerName} transcription response`, data);
             return response.json(data);
@@ -896,7 +916,7 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
         }
 
         console.info('Processing audio file with Chutes', request.file.path);
-        const audioBase64 = fs.readFileSync(request.file.path).toString('base64');
+        const audioBase64 = (await fs.promises.readFile(request.file.path)).toString('base64');
 
         const result = await fetch(`https://${request.body.model}.chutes.ai/transcribe`, {
             method: 'POST',
@@ -915,7 +935,7 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
             return response.status(500).send(text);
         }
 
-        fs.unlinkSync(request.file.path);
+        await fs.promises.unlink(request.file.path);
         const data = await result.json();
         console.debug('Chutes transcription response', data);
 

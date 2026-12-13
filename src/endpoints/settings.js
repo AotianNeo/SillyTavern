@@ -3,10 +3,11 @@ import path from 'node:path';
 
 import express from 'express';
 import _ from 'lodash';
-import { sync as writeFileAtomicSync } from 'write-file-atomic';
+import writeFileAtomic from 'write-file-atomic';
 import bytes from 'bytes';
 
 import { SETTINGS_FILE } from '../constants.js';
+import * as utilModule from '../util.js';
 import { getConfigValue, generateTimestamp, removeOldBackups } from '../util.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
@@ -21,6 +22,89 @@ const REQUEST_COMPRESSION_TIMEOUT = Number(getConfigValue('performance.requestCo
 
 // 10 minutes
 const AUTOSAVE_INTERVAL = 10 * 60 * 1000;
+const DIR_READ_CONCURRENCY = 16;
+const FILE_CACHE_MAX = 2000;
+
+/** @type {Map<string, { mtimeMs: number, size: number, value: any }>} */
+const fileReadCache = new Map();
+
+/**
+ * Stores a validated file cache entry with bounded LRU eviction.
+ * @param {string} key Cache key
+ * @param {number} mtimeMs File mtimeMs
+ * @param {number} size File size
+ * @param {any} value Cached value
+ */
+function setFileReadCache(key, mtimeMs, size, value) {
+    if (fileReadCache.has(key)) {
+        fileReadCache.delete(key);
+    } else if (fileReadCache.size >= FILE_CACHE_MAX) {
+        const oldestKey = fileReadCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            fileReadCache.delete(oldestKey);
+        }
+    }
+    fileReadCache.set(key, { mtimeMs, size, value });
+}
+
+/**
+ * Gets a cached value if the file stat matches (mtimeMs, size).
+ * @param {string} key Cache key
+ * @param {fs.Stats} stat Current file stat
+ * @returns {{ hit: boolean, value?: any }}
+ */
+function getFileReadCache(key, stat) {
+    const cached = fileReadCache.get(key);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        fileReadCache.delete(key);
+        fileReadCache.set(key, cached);
+        return { hit: true, value: cached.value };
+    }
+    return { hit: false };
+}
+
+/**
+ * Maps items with bounded async concurrency.
+ * @template T, R
+ * @param {T[]} items Input items
+ * @param {number} limit Maximum concurrency
+ * @param {(item: T) => Promise<R>} worker Async worker
+ * @returns {Promise<R[]>} Results aligned with input order
+ */
+async function mapWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    if (items.length === 0) {
+        return results;
+    }
+
+    let nextIndex = 0;
+    const concurrency = Math.min(limit, items.length);
+    const workers = Array.from({ length: concurrency }, async () => {
+        while (true) {
+            const index = nextIndex++;
+            if (index >= items.length) {
+                return;
+            }
+            results[index] = await worker(items[index]);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+
+/**
+ * Prunes old backups using removeOldBackupsAsync when available.
+ * @param {string} directory Backups directory
+ * @param {string} prefix File prefix
+ * @returns {Promise<void>}
+ */
+async function pruneOldBackupsAsync(directory, prefix) {
+    if (typeof utilModule.removeOldBackupsAsync === 'function') {
+        await utilModule.removeOldBackupsAsync(directory, prefix);
+    } else {
+        removeOldBackups(directory, prefix);
+    }
+}
 
 /**
  * Map of functions to trigger settings autosave for a user.
@@ -35,7 +119,7 @@ const AUTOSAVE_FUNCTIONS = new Map();
  */
 function triggerAutoSave(handle) {
     if (!AUTOSAVE_FUNCTIONS.has(handle)) {
-        const throttledAutoSave = _.throttle(() => backupUserSettings(handle, true), AUTOSAVE_INTERVAL);
+        const throttledAutoSave = _.throttle(() => { void backupUserSettings(handle, true); }, AUTOSAVE_INTERVAL);
         AUTOSAVE_FUNCTIONS.set(handle, throttledAutoSave);
     }
 
@@ -46,28 +130,60 @@ function triggerAutoSave(handle) {
 }
 
 /**
- * Reads and parses files from a directory.
- * @param {string} directoryPath Path to the directory
- * @param {string} fileExtension File extension
- * @returns {Array} Parsed files
+ * Reads settings.json asynchronously with (mtimeMs, size) cache validation.
+ * @param {string} pathToSettings Path to settings.json
+ * @returns {Promise<string>} Raw UTF-8 settings JSON string
  */
-function readAndParseFromDirectory(directoryPath, fileExtension = '.json') {
-    const files = fs
-        .readdirSync(directoryPath)
+async function readSettingsFileAsync(pathToSettings) {
+    const stat = await fs.promises.stat(pathToSettings);
+    const cacheKey = `raw:${pathToSettings}`;
+    const cached = getFileReadCache(cacheKey, stat);
+    if (cached.hit) {
+        return cached.value;
+    }
+
+    const content = await fs.promises.readFile(pathToSettings, 'utf8');
+    setFileReadCache(cacheKey, stat.mtimeMs, stat.size, content);
+    return content;
+}
+
+/**
+ * Reads and parses files from a directory asynchronously with per-file (mtimeMs, size) caching.
+ * @param {string} directoryPath Path to the directory
+ * @param {string} [fileExtension='.json'] File extension
+ * @returns {Promise<Array>} Parsed files
+ */
+async function readAndParseFromDirectoryAsync(directoryPath, fileExtension = '.json') {
+    const entries = await fs.promises.readdir(directoryPath);
+    const files = entries
         .filter(x => path.parse(x).ext == fileExtension)
         .sort();
 
-    const parsedFiles = [];
-
-    files.forEach(item => {
+    const results = await mapWithConcurrency(files, DIR_READ_CONCURRENCY, async (item) => {
         try {
-            const file = fs.readFileSync(path.join(directoryPath, item), 'utf-8');
-            parsedFiles.push(fileExtension == '.json' ? JSON.parse(file) : file);
+            const fullPath = path.join(directoryPath, item);
+            const stat = await fs.promises.stat(fullPath);
+            const cacheKey = `parsed:${fileExtension}:${fullPath}`;
+            const cached = getFileReadCache(cacheKey, stat);
+            if (cached.hit) {
+                return { ok: true, value: cached.value };
+            }
+
+            const file = await fs.promises.readFile(fullPath, 'utf-8');
+            const parsed = fileExtension == '.json' ? JSON.parse(file) : file;
+            setFileReadCache(cacheKey, stat.mtimeMs, stat.size, parsed);
+            return { ok: true, value: parsed };
         } catch {
-            // skip
+            return { ok: false, value: null };
         }
     });
 
+    const parsedFiles = [];
+    for (const entry of results) {
+        if (entry.ok) {
+            parsedFiles.push(entry.value);
+        }
+    }
     return parsedFiles;
 }
 
@@ -89,28 +205,55 @@ export function getSettingsBackupFilePrefix(handle) {
     return `settings_${handle}_`;
 }
 
-function readPresetsFromDirectory(directoryPath, options = {}) {
+/**
+ * Reads and validates JSON preset files from a directory asynchronously with (mtimeMs, size) caching.
+ * @param {string} directoryPath Path to presets directory
+ * @param {object} [options={}] Read options
+ * @returns {Promise<{ fileContents: string[], fileNames: string[] }>}
+ */
+async function readPresetsFromDirectoryAsync(directoryPath, options = {}) {
     const {
         sortFunction,
         removeFileExtension = false,
         fileExtension = '.json',
     } = options;
 
-    const files = fs.readdirSync(directoryPath).sort(sortFunction).filter(x => path.parse(x).ext == fileExtension);
-    const fileContents = [];
-    const fileNames = [];
+    const entries = await fs.promises.readdir(directoryPath);
+    const files = entries.sort(sortFunction).filter(x => path.parse(x).ext == fileExtension);
 
-    files.forEach(item => {
+    const results = await mapWithConcurrency(files, DIR_READ_CONCURRENCY, async (item) => {
         try {
-            const file = fs.readFileSync(path.join(directoryPath, item), 'utf8');
-            JSON.parse(file);
-            fileContents.push(file);
-            fileNames.push(removeFileExtension ? item.replace(/\.[^/.]+$/, '') : item);
+            const fullPath = path.join(directoryPath, item);
+            const stat = await fs.promises.stat(fullPath);
+            const cacheKey = `preset:${fullPath}`;
+            const cached = getFileReadCache(cacheKey, stat);
+            let file;
+            if (cached.hit) {
+                file = cached.value;
+            } else {
+                file = await fs.promises.readFile(fullPath, 'utf8');
+                JSON.parse(file);
+                setFileReadCache(cacheKey, stat.mtimeMs, stat.size, file);
+            }
+            return {
+                ok: true,
+                content: file,
+                name: removeFileExtension ? item.replace(/\.[^/.]+$/, '') : item,
+            };
         } catch {
-            // skip
             console.warn(`${item} is not a valid JSON`);
+            return { ok: false, content: '', name: '' };
         }
     });
+
+    const fileContents = [];
+    const fileNames = [];
+    for (const entry of results) {
+        if (entry.ok) {
+            fileContents.push(entry.content);
+            fileNames.push(entry.name);
+        }
+    }
 
     return { fileContents, fileNames };
 }
@@ -119,94 +262,133 @@ async function backupSettings() {
     try {
         const userHandles = await getAllUserHandles();
 
-        for (const handle of userHandles) {
-            backupUserSettings(handle, true);
-        }
+        await mapWithConcurrency(userHandles, 8, async (handle) => {
+            await backupUserSettings(handle, true);
+        });
     } catch (err) {
         console.error('Could not backup settings file', err);
     }
 }
 
 /**
- * Makes a backup of the user's settings file.
+ * Makes a backup of the user's settings file asynchronously.
  * @param {string} handle User handle
  * @param {boolean} preventDuplicates Prevent duplicate backups
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function backupUserSettings(handle, preventDuplicates) {
+async function backupUserSettings(handle, preventDuplicates) {
     const userDirectories = getUserDirectories(handle);
 
-    if (!fs.existsSync(userDirectories.root)) {
+    try {
+        await fs.promises.access(userDirectories.root);
+    } catch {
         return;
     }
 
     const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
     const sourceFile = path.join(userDirectories.root, SETTINGS_FILE);
 
-    if (preventDuplicates && isDuplicateBackup(handle, sourceFile)) {
+    try {
+        await fs.promises.access(sourceFile);
+    } catch {
         return;
     }
 
-    if (!fs.existsSync(sourceFile)) {
+    if (preventDuplicates && await isDuplicateBackup(handle, sourceFile)) {
         return;
     }
 
-    fs.copyFileSync(sourceFile, backupFile);
-    removeOldBackups(userDirectories.backups, `settings_${handle}`);
+    await fs.promises.copyFile(sourceFile, backupFile);
+    await pruneOldBackupsAsync(userDirectories.backups, `settings_${handle}`);
 }
 
 /**
  * Checks if the backup would be a duplicate.
  * @param {string} handle User handle
  * @param {string} sourceFile Source file path
- * @returns {boolean} True if the backup is a duplicate
+ * @returns {Promise<boolean>} True if the backup is a duplicate
  */
-function isDuplicateBackup(handle, sourceFile) {
-    const latestBackup = getLatestBackup(handle);
+async function isDuplicateBackup(handle, sourceFile) {
+    const latestBackup = await getLatestBackup(handle);
     if (!latestBackup) {
         return false;
     }
-    return areFilesEqual(latestBackup, sourceFile);
+    return await areFilesEqual(latestBackup, sourceFile);
 }
 
 /**
- * Returns true if the two files are equal.
+ * Returns true if the two files have identical bytes.
+ * Checks file sizes first and compares raw Buffers without UTF-8 string allocations.
  * @param {string} file1 File path
  * @param {string} file2 File path
+ * @returns {Promise<boolean>}
  */
-function areFilesEqual(file1, file2) {
-    if (!fs.existsSync(file1) || !fs.existsSync(file2)) {
+async function areFilesEqual(file1, file2) {
+    try {
+        const [stat1, stat2] = await Promise.all([
+            fs.promises.stat(file1),
+            fs.promises.stat(file2),
+        ]);
+        if (stat1.size !== stat2.size) {
+            return false;
+        }
+        const [content1, content2] = await Promise.all([
+            fs.promises.readFile(file1),
+            fs.promises.readFile(file2),
+        ]);
+        return content1.equals(content2);
+    } catch {
         return false;
     }
-
-    const content1 = fs.readFileSync(file1);
-    const content2 = fs.readFileSync(file2);
-    return content1.toString() === content2.toString();
 }
 
 /**
  * Gets the latest backup file for a user.
  * @param {string} handle User handle
- * @returns {string|null} Latest backup file. Null if no backup exists.
+ * @returns {Promise<string|null>} Latest backup file. Null if no backup exists.
  */
-function getLatestBackup(handle) {
+async function getLatestBackup(handle) {
     const userDirectories = getUserDirectories(handle);
-    const backupFiles = fs.readdirSync(userDirectories.backups)
-        .filter(x => x.startsWith(getSettingsBackupFilePrefix(handle)))
-        .map(x => ({ name: x, ctime: fs.statSync(path.join(userDirectories.backups, x)).ctimeMs }));
-    const latestBackup = backupFiles.sort((a, b) => b.ctime - a.ctime)[0]?.name;
-    if (!latestBackup) {
+    const prefix = getSettingsBackupFilePrefix(handle);
+    let entries;
+    try {
+        entries = await fs.promises.readdir(userDirectories.backups);
+    } catch {
         return null;
     }
-    return path.join(userDirectories.backups, latestBackup);
+
+    const matching = entries.filter(x => x.startsWith(prefix));
+    if (matching.length === 0) {
+        return null;
+    }
+
+    let latestName = null;
+    let latestCtime = -1;
+    await mapWithConcurrency(matching, DIR_READ_CONCURRENCY, async (name) => {
+        try {
+            const stat = await fs.promises.stat(path.join(userDirectories.backups, name));
+            if (stat.ctimeMs > latestCtime) {
+                latestCtime = stat.ctimeMs;
+                latestName = name;
+            }
+        } catch {
+            // Skip disappeared files
+        }
+    });
+
+    if (!latestName) {
+        return null;
+    }
+    return path.join(userDirectories.backups, latestName);
 }
 
 export const router = express.Router();
 
-router.post('/save', function (request, response) {
+router.post('/save', async function (request, response) {
     try {
         const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);
-        writeFileAtomicSync(pathToSettings, JSON.stringify(request.body, null, 4), 'utf8');
+        await writeFileAtomic(pathToSettings, JSON.stringify(request.body, null, 4), 'utf8');
+        fileReadCache.delete(`raw:${pathToSettings}`);
         triggerAutoSave(request.user.profile.handle);
         response.send({ result: 'ok' });
     } catch (err) {
@@ -216,97 +398,112 @@ router.post('/save', function (request, response) {
 });
 
 // Wintermute's code
-router.post('/get', (request, response) => {
-    let settings;
+router.post('/get', async (request, response) => {
     try {
-        const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);
-        settings = fs.readFileSync(pathToSettings, 'utf8');
-    } catch (e) {
+        const dirs = request.user.directories;
+        const pathToSettings = path.join(dirs.root, SETTINGS_FILE);
+
+        const [
+            settingsResult,
+            novelai,
+            openai,
+            textgen,
+            kobold,
+            worldFiles,
+            themes,
+            movingUIPresets,
+            quickReplyPresets,
+            instruct,
+            context,
+            sysprompt,
+            reasoning,
+        ] = await Promise.all([
+            readSettingsFileAsync(pathToSettings).then(value => ({ ok: true, value }), () => ({ ok: false, value: null })),
+            readPresetsFromDirectoryAsync(dirs.novelAI_Settings, {
+                sortFunction: sortByName(dirs.novelAI_Settings),
+                removeFileExtension: true,
+            }),
+            readPresetsFromDirectoryAsync(dirs.openAI_Settings, {
+                sortFunction: sortByName(dirs.openAI_Settings),
+                removeFileExtension: true,
+            }),
+            readPresetsFromDirectoryAsync(dirs.textGen_Settings, {
+                sortFunction: sortByName(dirs.textGen_Settings),
+                removeFileExtension: true,
+            }),
+            readPresetsFromDirectoryAsync(dirs.koboldAI_Settings, {
+                sortFunction: sortByName(dirs.koboldAI_Settings),
+                removeFileExtension: true,
+            }),
+            fs.promises.readdir(dirs.worlds),
+            readAndParseFromDirectoryAsync(dirs.themes),
+            readAndParseFromDirectoryAsync(dirs.movingUI),
+            readAndParseFromDirectoryAsync(dirs.quickreplies),
+            readAndParseFromDirectoryAsync(dirs.instruct),
+            readAndParseFromDirectoryAsync(dirs.context),
+            readAndParseFromDirectoryAsync(dirs.sysprompt),
+            readAndParseFromDirectoryAsync(dirs.reasoning),
+        ]);
+
+        if (!settingsResult.ok) {
+            return response.sendStatus(500);
+        }
+
+        const world_names = worldFiles
+            .filter(file => path.extname(file).toLowerCase() === '.json')
+            .sort((a, b) => a.localeCompare(b))
+            .map(item => path.parse(item).name);
+
+        response.send({
+            settings: settingsResult.value,
+            koboldai_settings: kobold.fileContents,
+            koboldai_setting_names: kobold.fileNames,
+            world_names,
+            novelai_settings: novelai.fileContents,
+            novelai_setting_names: novelai.fileNames,
+            openai_settings: openai.fileContents,
+            openai_setting_names: openai.fileNames,
+            textgenerationwebui_presets: textgen.fileContents,
+            textgenerationwebui_preset_names: textgen.fileNames,
+            themes,
+            movingUIPresets,
+            quickReplyPresets,
+            instruct,
+            context,
+            sysprompt,
+            reasoning,
+            enable_extensions: ENABLE_EXTENSIONS,
+            enable_extensions_auto_update: ENABLE_EXTENSIONS_AUTO_UPDATE,
+            enable_accounts: ENABLE_ACCOUNTS,
+            request_compression: {
+                enabled: ENABLE_REQUEST_COMPRESSION,
+                minPayloadSize: REQUEST_COMPRESSION_MIN || 0,
+                maxPayloadSize: REQUEST_COMPRESSION_MAX || 0,
+                timeout: REQUEST_COMPRESSION_TIMEOUT || 0,
+            },
+        });
+    } catch (error) {
+        console.error(error);
         return response.sendStatus(500);
     }
-
-    // NovelAI Settings
-    const { fileContents: novelai_settings, fileNames: novelai_setting_names }
-        = readPresetsFromDirectory(request.user.directories.novelAI_Settings, {
-            sortFunction: sortByName(request.user.directories.novelAI_Settings),
-            removeFileExtension: true,
-        });
-
-    // OpenAI Settings
-    const { fileContents: openai_settings, fileNames: openai_setting_names }
-        = readPresetsFromDirectory(request.user.directories.openAI_Settings, {
-            sortFunction: sortByName(request.user.directories.openAI_Settings), removeFileExtension: true,
-        });
-
-    // TextGenerationWebUI Settings
-    const { fileContents: textgenerationwebui_presets, fileNames: textgenerationwebui_preset_names }
-        = readPresetsFromDirectory(request.user.directories.textGen_Settings, {
-            sortFunction: sortByName(request.user.directories.textGen_Settings), removeFileExtension: true,
-        });
-
-    //Kobold
-    const { fileContents: koboldai_settings, fileNames: koboldai_setting_names }
-        = readPresetsFromDirectory(request.user.directories.koboldAI_Settings, {
-            sortFunction: sortByName(request.user.directories.koboldAI_Settings), removeFileExtension: true,
-        });
-
-    const worldFiles = fs
-        .readdirSync(request.user.directories.worlds)
-        .filter(file => path.extname(file).toLowerCase() === '.json')
-        .sort((a, b) => a.localeCompare(b));
-    const world_names = worldFiles.map(item => path.parse(item).name);
-
-    const themes = readAndParseFromDirectory(request.user.directories.themes);
-    const movingUIPresets = readAndParseFromDirectory(request.user.directories.movingUI);
-    const quickReplyPresets = readAndParseFromDirectory(request.user.directories.quickreplies);
-
-    const instruct = readAndParseFromDirectory(request.user.directories.instruct);
-    const context = readAndParseFromDirectory(request.user.directories.context);
-    const sysprompt = readAndParseFromDirectory(request.user.directories.sysprompt);
-    const reasoning = readAndParseFromDirectory(request.user.directories.reasoning);
-
-    response.send({
-        settings,
-        koboldai_settings,
-        koboldai_setting_names,
-        world_names,
-        novelai_settings,
-        novelai_setting_names,
-        openai_settings,
-        openai_setting_names,
-        textgenerationwebui_presets,
-        textgenerationwebui_preset_names,
-        themes,
-        movingUIPresets,
-        quickReplyPresets,
-        instruct,
-        context,
-        sysprompt,
-        reasoning,
-        enable_extensions: ENABLE_EXTENSIONS,
-        enable_extensions_auto_update: ENABLE_EXTENSIONS_AUTO_UPDATE,
-        enable_accounts: ENABLE_ACCOUNTS,
-        request_compression: {
-            enabled: ENABLE_REQUEST_COMPRESSION,
-            minPayloadSize: REQUEST_COMPRESSION_MIN || 0,
-            maxPayloadSize: REQUEST_COMPRESSION_MAX || 0,
-            timeout: REQUEST_COMPRESSION_TIMEOUT || 0,
-        },
-    });
 });
 
 router.post('/get-snapshots', async (request, response) => {
     try {
-        const snapshots = fs.readdirSync(request.user.directories.backups);
+        const snapshots = await fs.promises.readdir(request.user.directories.backups);
         const userFilesPattern = getSettingsBackupFilePrefix(request.user.profile.handle);
         const userSnapshots = snapshots.filter(x => x.startsWith(userFilesPattern));
 
-        const result = userSnapshots.map(x => {
-            const stat = fs.statSync(path.join(request.user.directories.backups, x));
-            return { date: stat.ctimeMs, name: x, size: stat.size };
+        const results = await mapWithConcurrency(userSnapshots, DIR_READ_CONCURRENCY, async (x) => {
+            try {
+                const stat = await fs.promises.stat(path.join(request.user.directories.backups, x));
+                return { date: stat.ctimeMs, name: x, size: stat.size };
+            } catch {
+                return null;
+            }
         });
 
-        response.json(result);
+        response.json(results.filter(Boolean));
     } catch (error) {
         console.error(error);
         response.sendStatus(500);
@@ -324,11 +521,15 @@ router.post('/load-snapshot', getFileNameValidationFunction('name'), async (requ
         const snapshotName = request.body.name;
         const snapshotPath = path.join(request.user.directories.backups, snapshotName);
 
-        if (!fs.existsSync(snapshotPath)) {
-            return response.sendStatus(404);
+        let content;
+        try {
+            content = await fs.promises.readFile(snapshotPath, 'utf8');
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                return response.sendStatus(404);
+            }
+            throw err;
         }
-
-        const content = fs.readFileSync(snapshotPath, 'utf8');
 
         response.send(content);
     } catch (error) {
@@ -339,7 +540,7 @@ router.post('/load-snapshot', getFileNameValidationFunction('name'), async (requ
 
 router.post('/make-snapshot', async (request, response) => {
     try {
-        backupUserSettings(request.user.profile.handle, false);
+        await backupUserSettings(request.user.profile.handle, false);
         response.sendStatus(204);
     } catch (error) {
         console.error(error);
@@ -358,13 +559,16 @@ router.post('/restore-snapshot', getFileNameValidationFunction('name'), async (r
         const snapshotName = request.body.name;
         const snapshotPath = path.join(request.user.directories.backups, snapshotName);
 
-        if (!fs.existsSync(snapshotPath)) {
+        try {
+            await fs.promises.access(snapshotPath);
+        } catch {
             return response.sendStatus(404);
         }
 
         const pathToSettings = path.join(request.user.directories.root, SETTINGS_FILE);
-        fs.rmSync(pathToSettings, { force: true });
-        fs.copyFileSync(snapshotPath, pathToSettings);
+        await fs.promises.rm(pathToSettings, { force: true });
+        await fs.promises.copyFile(snapshotPath, pathToSettings);
+        fileReadCache.delete(`raw:${pathToSettings}`);
 
         response.sendStatus(204);
     } catch (error) {

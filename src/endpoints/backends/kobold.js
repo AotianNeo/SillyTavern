@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import express from 'express';
 import fetch from 'node-fetch';
 
-import { forwardFetchResponse, delay } from '../../util.js';
+import { attachClientAbort, forwardFetchResponse, delay } from '../../util.js';
 import { getOverrideHeaders, setAdditionalHeaders, setAdditionalHeadersByType } from '../../additional-headers.js';
 import { TEXTGEN_TYPES } from '../../constants.js';
 
@@ -17,9 +17,8 @@ router.post('/generate', async function (request, response_generate) {
 
     const request_prompt = request.body.prompt;
     const controller = new AbortController();
-    request.socket.removeAllListeners('close');
-    request.socket.on('close', async function () {
-        if (request.body.can_abort && !response_generate.writableEnded) {
+    attachClientAbort(request, response_generate, controller, async () => {
+        if (request.body.can_abort) {
             try {
                 console.info('Aborting Kobold generation...');
                 // send abort signal to koboldcpp
@@ -34,7 +33,6 @@ router.post('/generate', async function (request, response_generate) {
                 console.error(error);
             }
         }
-        controller.abort();
     });
 
     let this_settings = {
@@ -203,8 +201,8 @@ router.post('/transcribe-audio', async function (request, response) {
 
         console.debug('Transcribing audio with KoboldCpp', server);
 
-        const fileBase64 = fs.readFileSync(request.file.path).toString('base64');
-        fs.unlinkSync(request.file.path);
+        const fileBase64 = (await fs.promises.readFile(request.file.path)).toString('base64');
+        await fs.promises.unlink(request.file.path);
 
         const headers = {};
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories);

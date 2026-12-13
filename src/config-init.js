@@ -4,7 +4,7 @@ import yaml from 'yaml';
 import color from 'chalk';
 import _ from 'lodash';
 import { serverDirectory } from './server-directory.js';
-import { keyToEnv, setConfigFilePath, stringToBool } from './util.js';
+import * as util from './util.js';
 
 const keyMigrationMap = [
     {
@@ -168,6 +168,9 @@ export function addMissingConfigValues(configPath) {
         if (!fs.existsSync(configPath)) {
             console.warn(color.yellow(`Warning: config.yaml not found at ${configPath}. Creating a new one with default values.`));
             fs.writeFileSync(configPath, yaml.stringify(defaultConfig));
+            if (typeof util.seedConfigCache === 'function') {
+                util.seedConfigCache(defaultConfig);
+            }
             return;
         }
 
@@ -177,11 +180,11 @@ export function addMissingConfigValues(configPath) {
         const migratedKeys = [];
         for (const { oldKey, newKey, migrate, remove } of keyMigrationMap) {
             // Migrate environment variables
-            const oldEnvKey = keyToEnv(oldKey);
-            const newEnvKey = keyToEnv(newKey);
+            const oldEnvKey = util.keyToEnv(oldKey);
+            const newEnvKey = util.keyToEnv(newKey);
             if (process.env[oldEnvKey] && !process.env[newEnvKey]) {
                 const oldValue = process.env[oldEnvKey];
-                const newValue = migrate(stringToBool(oldValue));
+                const newValue = migrate(util.stringToBool(oldValue));
                 process.env[newEnvKey] = newValue;
                 delete process.env[oldEnvKey];
                 console.warn(color.yellow(`Warning: Using a deprecated environment variable: ${oldEnvKey}. Please use ${newEnvKey} instead.`));
@@ -225,6 +228,9 @@ export function addMissingConfigValues(configPath) {
         const addedKeys = _.difference(updatedKeys, originalKeys);
 
         if (addedKeys.length === 0 && migratedKeys.length === 0) {
+            if (typeof util.seedConfigCache === 'function') {
+                util.seedConfigCache(config);
+            }
             return;
         }
 
@@ -237,6 +243,9 @@ export function addMissingConfigValues(configPath) {
         }
 
         fs.writeFileSync(configPath, yaml.stringify(config));
+        if (typeof util.seedConfigCache === 'function') {
+            util.seedConfigCache(config);
+        }
     } catch (error) {
         console.warn(color.yellow('Could not add missing config values to config.yaml'), error);
     }
@@ -248,6 +257,6 @@ export function addMissingConfigValues(configPath) {
  */
 export function initConfig(configPath) {
     console.log('Using config path:', color.green(configPath));
-    setConfigFilePath(configPath);
+    util.setConfigFilePath(configPath);
     addMissingConfigValues(configPath);
 }

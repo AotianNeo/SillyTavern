@@ -3,7 +3,7 @@ import { promises as fsPromises } from 'node:fs';
 import storage from 'node-persist';
 import express from 'express';
 import lodash from 'lodash';
-import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
+import { checkForNewContent, CONTENT_TYPES } from '../content-seeder.js';
 import {
     KEY_PREFIX,
     toKey,
@@ -14,6 +14,7 @@ import {
     getPasswordHash,
     getUserDirectories,
     ensurePublicDirectoriesExist,
+    invalidateUserCache,
 } from '../users.js';
 import { DEFAULT_USER } from '../constants.js';
 
@@ -85,6 +86,7 @@ router.post('/disable', requireAdminMiddleware, async (request, response) => {
 
         user.enabled = false;
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
         return response.sendStatus(204);
     } catch (error) {
         console.error('User disable failed:', error);
@@ -109,6 +111,7 @@ router.post('/enable', requireAdminMiddleware, async (request, response) => {
 
         user.enabled = true;
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
         return response.sendStatus(204);
     } catch (error) {
         console.error('User enable failed:', error);
@@ -133,6 +136,7 @@ router.post('/promote', requireAdminMiddleware, async (request, response) => {
 
         user.admin = true;
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
         return response.sendStatus(204);
     } catch (error) {
         console.error('User promote failed:', error);
@@ -162,6 +166,7 @@ router.post('/demote', requireAdminMiddleware, async (request, response) => {
 
         user.admin = false;
         await storage.setItem(toKey(request.body.handle), user);
+        invalidateUserCache(request.body.handle);
         return response.sendStatus(204);
     } catch (error) {
         console.error('User demote failed:', error);
@@ -203,6 +208,7 @@ router.post('/create', requireAdminMiddleware, async (request, response) => {
         };
 
         await storage.setItem(toKey(handle), newUser);
+        invalidateUserCache(handle);
 
         // Create user directories
         console.info('Creating data directories for', newUser.handle);
@@ -241,6 +247,7 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
         }
 
         await storage.removeItem(toKey(request.body.handle));
+        invalidateUserCache(request.body.handle);
 
         if (request.body.purge) {
             const directories = getUserDirectories(request.body.handle);
