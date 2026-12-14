@@ -48,6 +48,7 @@
         "dompurify": "^3.4.2",
         "droll": "^0.2.1",
         "env-paths": "^3.0.0",
+        "esbuild": "^0.28.2",
         "express": "^4.21.0",
         "fflate": "^0.8.2",
         "form-data": "^4.0.4",

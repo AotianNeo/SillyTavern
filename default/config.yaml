@@ -254,6 +254,8 @@ performance:
   memoryCacheCapacity: '100mb'
   # Enables disk caching for character cards. Improves performances with large card libraries.
   useDiskCache: true
+  # Bundles and pre-compresses frontend JS/CSS/templates using esbuild with live ESM shims for plugin compatibility.
+  bundleFrontend: true
   # Configures gzip compression for client requests with large payloads (e.g. settings or chat saves).
   requestCompression:
     # Enable request compression.

@@ -44,6 +44,7 @@ import {
 } from './users.js';
 
 import getWebpackServeMiddleware from './middleware/webpack-serve.js';
+import getFrontendBundleServeMiddleware from './middleware/frontend-bundle-serve.js';
 import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
@@ -170,7 +171,9 @@ const IMMUTABLE_LIB_FILES = new Set([
     'lib/jquery-cookie-1.4.1.min.js',
 ]);
 const webpackMiddleware = getWebpackServeMiddleware();
+const frontendBundleMiddleware = getFrontendBundleServeMiddleware({ publicDirectory });
 app.use(webpackMiddleware);
+app.use(frontendBundleMiddleware);
 app.use(userCssMiddleware);
 app.use(express.static(publicDirectory, {
     index: false,
@@ -253,7 +256,7 @@ app.get('/', cacheBuster.middleware, (request, response) => {
         return response.redirect(redirectUrl);
     }
 
-    return response.sendFile('index.html', { root: publicDirectory });
+    return frontendBundleMiddleware.serveIndexHtml(request, response);
 });
 
 // Callback endpoint for OAuth PKCE flows (e.g. OpenRouter)
@@ -325,6 +328,7 @@ async function preSetupTasks() {
     const versionPromise = getVersion();
     const directoriesPromise = getUserDirectoriesList();
     const webpackPromise = webpackMiddleware.runWebpackCompiler({ pruneCache: true });
+    const frontendBundlePromise = frontendBundleMiddleware.runFrontendBundler({ pruneCache: true });
 
     const versionLogPromise = versionPromise.then((version) => {
         // Print formatted header
@@ -356,6 +360,7 @@ async function preSetupTasks() {
         loadPlugins(app, pluginsDirectory),
         settingsInit(),
         webpackPromise,
+        frontendBundlePromise,
         versionLogPromise,
     ]);
 

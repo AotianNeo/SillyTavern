@@ -852,10 +852,21 @@ function addExtensionStyle(name, manifest) {
         return Promise.resolve();
     }
 
-    return new Promise((resolve, reject) => {
-        const url = `/scripts/extensions/${name}/${manifest.css}`;
-        const id = sanitizeSelector(`${name}-css`);
+    const url = `/scripts/extensions/${name}/${manifest.css}`;
+    const id = sanitizeSelector(`${name}-css`);
+    const bundledCssMap = globalThis.__ST_BUNDLED_EXT_CSS__;
+    if (bundledCssMap && Object.hasOwn(bundledCssMap, url)) {
+        if (!document.getElementById(id)) {
+            const style = document.createElement('style');
+            style.id = id;
+            style.dataset.href = url;
+            style.textContent = bundledCssMap[url];
+            document.head.appendChild(style);
+        }
+        return Promise.resolve();
+    }
 
+    return new Promise((resolve, reject) => {
         if ($(`link[id="${id}"]`).length === 0) {
             const link = document.createElement('link');
             link.id = id;

@@ -49,6 +49,20 @@ function getUrlAsync(url) {
 }
 
 /**
+ * Looks up a pre-bundled HTML template from memory if available.
+ * @param {string} pathToTemplate Template URL path
+ * @returns {string | undefined} Raw template HTML if pre-bundled
+ */
+function getBundledTemplate(pathToTemplate) {
+    const bundled = globalThis.__ST_BUNDLED_TEMPLATES__;
+    if (!bundled || typeof bundled !== 'object') {
+        return undefined;
+    }
+    const normalized = pathToTemplate.startsWith('/') ? pathToTemplate : `/${pathToTemplate}`;
+    return Object.hasOwn(bundled, normalized) ? bundled[normalized] : undefined;
+}
+
+/**
  * Renders a Handlebars template asynchronously.
  * @param {string} templateId ID of the template to render
  * @param {Record<string, any>} templateData The data to pass to the template
@@ -61,7 +75,7 @@ export async function renderTemplateAsync(templateId, templateData = {}, sanitiz
     async function fetchTemplateAsync(pathToTemplate) {
         let template = TEMPLATE_CACHE.get(pathToTemplate);
         if (!template) {
-            const templateContent = await getUrlAsync(pathToTemplate);
+            const templateContent = getBundledTemplate(pathToTemplate) ?? await getUrlAsync(pathToTemplate);
             template = Handlebars.compile(templateContent);
             TEMPLATE_CACHE.set(pathToTemplate, template);
         }
@@ -103,7 +117,7 @@ export function renderTemplate(templateId, templateData = {}, sanitize = true, l
     function fetchTemplateSync(pathToTemplate) {
         let template = TEMPLATE_CACHE.get(pathToTemplate);
         if (!template) {
-            const templateContent = getUrlSync(pathToTemplate);
+            const templateContent = getBundledTemplate(pathToTemplate) ?? getUrlSync(pathToTemplate);
             template = Handlebars.compile(templateContent);
             TEMPLATE_CACHE.set(pathToTemplate, template);
         }
