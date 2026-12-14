@@ -178,7 +178,7 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 	case "grok":
 		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, promptText, onDelta)
 	case "agy":
-		return runAgyCLI(ctx, binPath, workDir, childEnv, apiKey, model, promptText, onDelta)
+		return runAgyCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	default:
 		return nil, fmt.Errorf("unsupported CLI engine %q", engine)
 	}
@@ -818,28 +818,262 @@ func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secr
 }
 
 // ---------------------------------------------------------------------------
-// Antigravity CLI engine (agy)
+// Antigravity CLI engine (agy --input-format stream-json --output-format stream-json)
 // ---------------------------------------------------------------------------
 
-func runAgyCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
-	args := []string{"-p", "-"}
+type agyStreamEvent struct {
+	Event      string `json:"event"`
+	Type       string `json:"type"`
+	Message    string `json:"message"`
+	Error      string `json:"error"`
+	StepUpdate *struct {
+		StepIndex int    `json:"step_index"`
+		State     string `json:"state"`
+		StepType  string `json:"step_type"`
+		TextDelta string `json:"text_delta"`
+		ToolName  string `json:"tool_name"`
+		ToolInfo  *struct {
+			Parameters map[string]any `json:"parameters"`
+		} `json:"tool_info"`
+		Usage *struct {
+			InputTokens     int `json:"input_tokens"`
+			OutputTokens    int `json:"output_tokens"`
+			ThinkingTokens  int `json:"thinking_tokens"`
+			CacheReadTokens int `json:"cache_read_tokens"`
+			TotalTokens     int `json:"total_tokens"`
+		} `json:"usage"`
+	} `json:"step_update"`
+	Result *struct {
+		Status   string `json:"status"`
+		Response string `json:"response"`
+		Error    string `json:"error"`
+		Usage    *struct {
+			InputTokens     int `json:"input_tokens"`
+			OutputTokens    int `json:"output_tokens"`
+			ThinkingTokens  int `json:"thinking_tokens"`
+			CacheReadTokens int `json:"cache_read_tokens"`
+			TotalTokens     int `json:"total_tokens"`
+		} `json:"usage"`
+	} `json:"result"`
+}
+
+func formatAgyToolEvent(toolName string, params map[string]any) string {
+	name := strings.TrimSpace(toolName)
+	lowerName := strings.ToLower(name)
+	if name == "" {
+		name = "tool"
+	}
+	if len(params) > 0 {
+		for _, k := range []string{"CommandLine", "command", "cmd"} {
+			if v, ok := params[k].(string); ok && strings.TrimSpace(v) != "" {
+				return "command: " + truncateForToolEvent(strings.TrimSpace(v), 180)
+			}
+		}
+		for _, k := range []string{"Path", "TargetFile", "AbsolutePath", "path", "file"} {
+			if v, ok := params[k].(string); ok && strings.TrimSpace(v) != "" {
+				isWrite := strings.Contains(lowerName, "write") ||
+					strings.Contains(lowerName, "replace") ||
+					strings.Contains(lowerName, "edit") ||
+					strings.Contains(lowerName, "patch")
+				if isWrite {
+					return "file_change: " + truncateForToolEvent(strings.TrimSpace(v), 180)
+				}
+				return "read: " + truncateForToolEvent(strings.TrimSpace(v), 180)
+			}
+		}
+		for _, k := range []string{"Query", "query", "SearchPath", "Url", "url"} {
+			if v, ok := params[k].(string); ok && strings.TrimSpace(v) != "" {
+				return name + ": " + truncateForToolEvent(strings.TrimSpace(v), 180)
+			}
+		}
+		if raw, err := json.Marshal(params); err == nil && len(raw) > 2 {
+			return name + ": " + truncateForToolEvent(string(raw), 160)
+		}
+	}
+	return "tool: " + name
+}
+
+func truncateForToolEvent(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
+}
+
+func runAgyCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+	args := []string{
+		"--output-format", "stream-json",
+		"--input-format", "stream-json",
+		"--disable-slash-commands",
+	}
+	if sandbox == "read-only" {
+		args = append(args, "--sandbox")
+	} else {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	cleanModel := strings.TrimSpace(model)
+	if cleanModel != "" && !strings.EqualFold(cleanModel, "default") {
+		args = append(args, "--model", cleanModel)
+	}
+	cleanEffort := strings.ToLower(strings.TrimSpace(effort))
+	hasModelTier := strings.HasSuffix(strings.ToLower(cleanModel), "-low") ||
+		strings.HasSuffix(strings.ToLower(cleanModel), "-medium") ||
+		strings.HasSuffix(strings.ToLower(cleanModel), "-high")
+	if !hasModelTier && cleanEffort != "" {
+		switch cleanEffort {
+		case "none", "low", "medium", "high", "xhigh", "max":
+			args = append(args, "--effort", cleanEffort)
+		}
+	}
+
+	inputEnvelope, err := json.Marshal(map[string]any{
+		"event": "user",
+		"message": map[string]any{
+			"content": prompt,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agy: marshal prompt: %w", err)
+	}
+	stdinPayload := string(inputEnvelope) + "\n"
 
 	var (
 		contentBuf   strings.Builder
 		reasoningBuf strings.Builder
 		thinkParser  thinkStreamParser
+		usage        Usage
+		streamErr    error
+		hasStreamed  bool
+		lastStepIdx  = -1
+		seenTools    = make(map[int]struct{})
 	)
 
-	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, prompt, func(line string) {
-		cPart, rPart := thinkParser.Feed(line)
-		if cPart != "" {
-			contentBuf.WriteString(cPart)
+	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, stdinPayload, func(line string) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			return
 		}
-		if rPart != "" {
-			reasoningBuf.WriteString(rPart)
+		var ev agyStreamEvent
+		if jsonErr := json.Unmarshal([]byte(trimmed), &ev); jsonErr != nil || (ev.Event == "" && ev.Type == "") {
+			// Plain-text fallback for lightweight custom/mock agy wrappers
+			cPart, rPart := thinkParser.Feed(line)
+			if cPart != "" {
+				hasStreamed = true
+				contentBuf.WriteString(cPart)
+			}
+			if rPart != "" {
+				reasoningBuf.WriteString(rPart)
+			}
+			if onDelta != nil && (cPart != "" || rPart != "") {
+				onDelta(StreamDelta{Content: cPart, Reasoning: rPart})
+			}
+			return
 		}
-		if onDelta != nil && (cPart != "" || rPart != "") {
-			onDelta(StreamDelta{Content: cPart, Reasoning: rPart})
+
+		evType := ev.Event
+		if evType == "" {
+			evType = ev.Type
+		}
+
+		switch evType {
+		case "error":
+			msg := strings.TrimSpace(ev.Message)
+			if msg == "" {
+				msg = strings.TrimSpace(ev.Error)
+			}
+			if msg == "" {
+				msg = "agy CLI returned error event"
+			}
+			streamErr = errors.New(redactSecret(msg, secret))
+
+		case "step_update":
+			st := ev.StepUpdate
+			if st == nil {
+				return
+			}
+			if st.StepType == "agent_response" {
+				if st.Usage != nil {
+					if st.Usage.InputTokens > 0 {
+						usage.PromptTokens = st.Usage.InputTokens + st.Usage.CacheReadTokens
+					}
+					if st.Usage.OutputTokens > 0 && st.StepIndex != lastStepIdx {
+						lastStepIdx = st.StepIndex
+						usage.CompletionTokens += st.Usage.OutputTokens
+					}
+					if st.Usage.TotalTokens > 0 {
+						usage.TotalTokens = st.Usage.TotalTokens
+					}
+				}
+				if st.TextDelta != "" {
+					cPart, rPart := thinkParser.Feed(st.TextDelta)
+					if cPart != "" {
+						hasStreamed = true
+						contentBuf.WriteString(cPart)
+					}
+					if rPart != "" {
+						reasoningBuf.WriteString(rPart)
+					}
+					if onDelta != nil && (cPart != "" || rPart != "") {
+						onDelta(StreamDelta{Content: cPart, Reasoning: rPart})
+					}
+				}
+			} else if st.StepType == "tool" && strings.EqualFold(st.State, "ACTIVE") {
+				if _, dup := seenTools[st.StepIndex]; !dup {
+					seenTools[st.StepIndex] = struct{}{}
+					var params map[string]any
+					if st.ToolInfo != nil {
+						params = st.ToolInfo.Parameters
+					}
+					toolEv := formatAgyToolEvent(st.ToolName, params)
+					if onDelta != nil && toolEv != "" {
+						onDelta(StreamDelta{ToolEvent: toolEv})
+					}
+				}
+			}
+
+		case "result":
+			if ev.Result == nil {
+				return
+			}
+			if ev.Result.Usage != nil {
+				if ev.Result.Usage.InputTokens > 0 {
+					usage.PromptTokens = ev.Result.Usage.InputTokens + ev.Result.Usage.CacheReadTokens
+				}
+				if ev.Result.Usage.OutputTokens > 0 {
+					usage.CompletionTokens = ev.Result.Usage.OutputTokens
+				}
+				if ev.Result.Usage.TotalTokens > 0 {
+					usage.TotalTokens = ev.Result.Usage.TotalTokens
+				}
+			}
+			respText := ev.Result.Response
+			errText := strings.TrimSpace(ev.Result.Error)
+			hasOutput := strings.TrimSpace(respText) != "" || hasStreamed
+			if !hasOutput && (errText != "" || strings.EqualFold(ev.Result.Status, "ERROR")) {
+				if errText == "" {
+					errText = "agy CLI returned error result"
+				}
+				streamErr = errors.New(redactSecret(errText, secret))
+				return
+			}
+			if !hasStreamed && respText != "" {
+				cPart, rPart := thinkParser.Feed(respText)
+				if cPart != "" {
+					hasStreamed = true
+					contentBuf.WriteString(cPart)
+				}
+				if rPart != "" {
+					reasoningBuf.WriteString(rPart)
+				}
+				if onDelta != nil && (cPart != "" || rPart != "") {
+					onDelta(StreamDelta{Content: cPart, Reasoning: rPart})
+				}
+			}
+			if onDelta != nil {
+				uCopy := usage
+				onDelta(StreamDelta{FinishReason: "stop", Usage: &uCopy})
+			}
 		}
 	})
 
@@ -854,19 +1088,26 @@ func runAgyCLI(ctx context.Context, binPath, workDir string, env []string, secre
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if streamErr != nil {
+		return nil, fmt.Errorf("agy: %w", streamErr)
+	}
 	if waitErr != nil {
 		return nil, formatCLIExitError("agy", waitErr, stderrText, secret)
 	}
 
-	if model == "" {
-		model = "default"
+	if usage.TotalTokens == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	if cleanModel == "" {
+		cleanModel = "default"
 	}
 	return &GenerateResult{
 		Content:      strings.TrimRight(contentBuf.String(), "\r\n"),
 		Reasoning:    reasoningBuf.String(),
 		FinishReason: "stop",
-		Model:        model,
+		Model:        cleanModel,
 		RoutedVia:    "agy",
+		Usage:        usage,
 	}, nil
 }
 

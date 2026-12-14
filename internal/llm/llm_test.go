@@ -216,3 +216,86 @@ func TestMissingCLIBinaryErrorsWithoutDirectHTTPFallback(t *testing.T) {
 		t.Fatalf("expected gpt-5.4 in codex curated models: %s", string(b))
 	}
 }
+
+func TestAgyStreamJSONProtocolAndToolEvents(t *testing.T) {
+	dir := t.TempDir()
+	argLog := filepath.Join(dir, "agy_args.txt")
+	stdinLog := filepath.Join(dir, "agy_stdin.txt")
+	fakeAgy := filepath.Join(dir, "fake-agy")
+
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argLog + `"
+cat > "` + stdinLog + `"
+printf '%s\n' '{"event":"init","conversation_id":"conv-1","init":{"permission_mode":"always-proceed"}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"uname -s"}}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"view_file","tool_info":{"parameters":{"AbsolutePath":"/tmp/demo.go"}}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"write_to_file","tool_info":{"parameters":{"TargetFile":"/tmp/out.go"}}}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello from "}}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"agent_response","text_delta":"Agy CLI!","usage":{"input_tokens":120,"output_tokens":18,"total_tokens":138}}}'
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Hello from Agy CLI!","usage":{"input_tokens":120,"output_tokens":18,"total_tokens":138}}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake agy: %v", err)
+	}
+
+	client := NewClient("")
+	client.BinaryResolver = func(engine string) (string, error) {
+		if engine != "agy" {
+			t.Fatalf("expected engine agy, got %q", engine)
+		}
+		return fakeAgy, nil
+	}
+
+	var toolEvents []string
+	res, err := client.Generate(context.Background(), GenerateRequest{
+		Provider: "agy",
+		Sandbox:  "danger-full-access",
+		WorkDir:  dir,
+		Stream:   true,
+		Messages: []Message{{Role: "user", Content: "Ping Agy"}},
+	}, func(d StreamDelta) {
+		if d.ToolEvent != "" {
+			toolEvents = append(toolEvents, d.ToolEvent)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Generate via agy failed: %v", err)
+	}
+	if res.RoutedVia != "agy" {
+		t.Fatalf("RoutedVia = %q, want agy", res.RoutedVia)
+	}
+	if res.Content != "Hello from Agy CLI!" {
+		t.Fatalf("Content = %q", res.Content)
+	}
+	if res.Usage.TotalTokens != 138 {
+		t.Fatalf("Usage = %+v, want total 138", res.Usage)
+	}
+	if len(toolEvents) != 3 ||
+		toolEvents[0] != "command: uname -s" ||
+		toolEvents[1] != "read: /tmp/demo.go" ||
+		toolEvents[2] != "file_change: /tmp/out.go" {
+		t.Fatalf("unexpected agy toolEvents: %#v", toolEvents)
+	}
+
+	argsBytes, _ := os.ReadFile(argLog)
+	argsStr := string(argsBytes)
+	for _, flag := range []string{"--output-format", "stream-json", "--input-format", "--dangerously-skip-permissions"} {
+		if !strings.Contains(argsStr, flag) {
+			t.Fatalf("missing flag %q in agy args:\n%s", flag, argsStr)
+		}
+	}
+
+	stdinBytes, _ := os.ReadFile(stdinLog)
+	var envMsg struct {
+		Event   string `json:"event"`
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(stdinBytes))), &envMsg); err != nil {
+		t.Fatalf("agy stdin is not valid stream-json envelope: %v (raw: %s)", err, string(stdinBytes))
+	}
+	if envMsg.Event != "user" || !strings.Contains(envMsg.Message.Content, "Ping Agy") {
+		t.Fatalf("unexpected agy stdin envelope: %+v", envMsg)
+	}
+}
