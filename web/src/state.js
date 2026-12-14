@@ -47,6 +47,10 @@ export const store = {
   syncStatus: null,
   pocketAgentStatus: null,
 
+  agentDrawerOpen: false,
+  agentBusy: false,
+  agentHistory: [],
+
   streaming: false,
   abortController: null,
   enterToSend: true,

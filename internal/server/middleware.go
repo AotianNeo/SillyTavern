@@ -319,7 +319,8 @@ func shouldSkipCompressionPath(r *http.Request) bool {
 		return true
 	}
 	p := strings.ToLower(r.URL.Path)
-	if p == "/api/v1/generate" || (strings.HasPrefix(p, "/api/v1/rooms/") && strings.HasSuffix(p, "/run")) {
+	if p == "/api/v1/generate" || p == "/api/v1/agent/run" || p == "/api/v1/events" ||
+		(strings.HasPrefix(p, "/api/v1/rooms/") && strings.HasSuffix(p, "/run")) {
 		return true
 	}
 	for _, suffix := range []string{

@@ -411,6 +411,13 @@ a:hover {
   display: flex;
   overflow: hidden;
   position: relative;
+  transition: padding-inline-end 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (min-width: 1200px) {
+  .vw-root.vw-agent-open .vw-workspace {
+    padding-inline-end: 430px;
+  }
 }
 
 /* ============================================================
@@ -1992,6 +1999,659 @@ a:hover {
 }
 
 /* ============================================================
+ * AI Control Agent Drawer (/api/v1/agent/*)
+ * ============================================================ */
+
+.vw-btn.vw-agent-toggle-btn {
+  background: var(--btn-accent-bg);
+  border-color: var(--pill-violet-border);
+  color: var(--btn-accent-text);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.vw-btn.vw-agent-toggle-btn.is-active,
+.vw-btn.vw-agent-toggle-btn.is-active:hover:not(:disabled) {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #FFFFFF;
+}
+
+.vw-agent-toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-violet);
+  display: none;
+  flex-shrink: 0;
+}
+
+.vw-agent-toggle-btn.is-busy .vw-agent-toggle-dot {
+  display: inline-block;
+  background: var(--accent-cyan);
+  box-shadow: 0 0 8px var(--accent-cyan);
+  animation: vwAgentPulse 1.1s ease-in-out infinite;
+}
+
+.vw-agent-toggle-btn.is-active.is-busy .vw-agent-toggle-dot {
+  background: #FFFFFF;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+}
+
+@keyframes vwAgentPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+@keyframes vwSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .vw-agent-toggle-btn:hover:not(.is-active):not(:disabled) {
+    background: var(--btn-accent-hover);
+    border-color: var(--accent-violet);
+  }
+  .vw-agent-toggle-btn.is-active:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+}
+
+.vw-agent-drawer {
+  position: fixed;
+  top: var(--topbar-h);
+  right: 0;
+  bottom: 0;
+  width: 430px;
+  max-width: 100vw;
+  background: var(--bg-1);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-hard);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  z-index: 45;
+  transform: translateX(104%);
+  visibility: hidden;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 220ms;
+}
+
+.vw-agent-drawer.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.vw-agent-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border);
+  border-top: 2px solid var(--accent-violet);
+}
+
+.vw-agent-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vw-agent-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vw-agent-title-text {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--text-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vw-agent-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-1);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vw-agent-status-pill.is-busy {
+  background: var(--pill-cyan-bg);
+  border-color: var(--pill-cyan-border);
+  color: var(--accent-cyan);
+}
+
+.vw-agent-header-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vw-agent-header-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vw-agent-engine-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+
+.vw-agent-engine-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.vw-agent-provider-select {
+  width: auto;
+  flex: 1;
+  max-width: 190px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vw-agent-timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  background: var(--bg-0);
+}
+
+.vw-agent-welcome {
+  margin: auto 0;
+  padding: 16px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.vw-agent-welcome-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--accent-grad);
+  color: #FFFFFF;
+  font-size: 19px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-card);
+}
+
+.vw-agent-welcome-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--text-0);
+}
+
+.vw-agent-welcome-sub {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+  max-width: 340px;
+}
+
+.vw-agent-chips {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.vw-agent-chip {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-violet);
+  border-radius: var(--radius-sm);
+  color: var(--text-0);
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .vw-agent-chip:hover {
+    background: var(--bg-2);
+    border-color: var(--border-strong);
+    border-left-color: var(--accent-magenta);
+  }
+}
+
+.vw-agent-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.vw-agent-msg.is-user {
+  background: var(--msg-user-bg);
+  border-left: 3px solid var(--accent-cyan);
+}
+
+.vw-agent-msg.is-assistant {
+  border-left: 3px solid var(--accent-violet);
+}
+
+.vw-agent-msg.is-streaming {
+  border-color: var(--stream-border);
+  box-shadow: 0 0 0 1px var(--stream-ring);
+}
+
+.vw-agent-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vw-agent-msg-role {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--text-0);
+}
+
+.vw-agent-msg-meta {
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.vw-agent-msg-text {
+  font-size: 13px;
+  color: var(--text-0);
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.vw-agent-msg-body {
+  font-size: 13px;
+  color: var(--text-0);
+  line-height: 1.55;
+}
+
+.vw-agent-msg-body:empty {
+  display: none;
+}
+
+.vw-agent-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.vw-agent-actions-list:empty {
+  display: none;
+}
+
+.vw-agent-action-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-cyan);
+  border-radius: var(--radius-sm);
+}
+
+.vw-agent-action-card.is-ok {
+  border-left-color: var(--success);
+}
+
+.vw-agent-action-card.is-error {
+  border-left-color: var(--danger);
+}
+
+.vw-agent-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vw-agent-action-head-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vw-agent-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vw-agent-status-badge.is-running {
+  background: var(--pill-cyan-bg);
+  border: 1px solid var(--pill-cyan-border);
+  color: var(--accent-cyan);
+}
+
+.vw-agent-status-badge.is-ok {
+  background: var(--pill-green-bg);
+  border: 1px solid var(--pill-green-border);
+  color: var(--pill-green-text);
+}
+
+.vw-agent-status-badge.is-error {
+  background: var(--btn-danger-bg);
+  border: 1px solid var(--btn-danger-border);
+  color: var(--btn-danger-text);
+}
+
+.vw-agent-spinner {
+  width: 9px;
+  height: 9px;
+  border: 1.8px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: vwSpin 0.72s linear infinite;
+}
+
+.vw-agent-method-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.vw-agent-method-badge.is-get {
+  background: var(--pill-cyan-bg);
+  border: 1px solid var(--pill-cyan-border);
+  color: var(--accent-cyan);
+}
+
+.vw-agent-method-badge.is-post {
+  background: var(--pill-magenta-bg);
+  border: 1px solid var(--pill-magenta-border);
+  color: var(--pill-magenta-text);
+}
+
+.vw-agent-method-badge.is-ui {
+  background: var(--pill-violet-bg);
+  border: 1px solid var(--pill-violet-border);
+  color: var(--pill-violet-text);
+}
+
+.vw-agent-action-path {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vw-agent-action-dur {
+  font-size: 10.5px;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.vw-agent-action-desc {
+  font-size: 12px;
+  color: var(--text-1);
+  line-height: 1.4;
+}
+
+.vw-agent-action-err {
+  font-size: 11.5px;
+  color: var(--btn-danger-text);
+  font-family: var(--font-mono);
+  word-break: break-word;
+}
+
+.vw-agent-action-details {
+  border-top: 1px solid var(--border);
+  padding-top: 5px;
+}
+
+.vw-agent-action-details > summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.vw-agent-action-details > summary:hover {
+  color: var(--text-0);
+}
+
+.vw-agent-action-payloads {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.vw-agent-payload-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vw-agent-payload-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-2);
+}
+
+.vw-agent-payload-pre {
+  margin: 0;
+  padding: 7px 9px;
+  background: var(--code-block-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--code-block-text);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.vw-agent-refreshes-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vw-agent-refreshes-list:empty {
+  display: none;
+}
+
+.vw-agent-refresh-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vw-agent-refresh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.vw-agent-refresh-badge.is-resource {
+  background: var(--pill-green-bg);
+  border: 1px solid var(--pill-green-border);
+  color: var(--pill-green-text);
+}
+
+.vw-agent-refresh-badge.is-ui-action {
+  background: var(--pill-violet-bg);
+  border: 1px solid var(--pill-violet-border);
+  color: var(--pill-violet-text);
+}
+
+.vw-agent-error-banner {
+  padding: 7px 10px;
+  background: var(--recovery-warn-bg);
+  border: 1px solid var(--recovery-warn-border);
+  border-radius: var(--radius-sm);
+  color: var(--recovery-warn-text);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.vw-agent-composer {
+  flex-shrink: 0;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-1);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vw-agent-composer-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 7px;
+}
+
+.vw-agent-composer-box:focus-within {
+  border-color: var(--accent-violet);
+}
+
+.vw-agent-input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: none;
+  resize: none;
+  color: var(--text-0);
+  font-size: 13px;
+  line-height: 1.45;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 3px 5px;
+}
+
+.vw-agent-send-btn {
+  flex-shrink: 0;
+  min-width: 64px;
+}
+
+.vw-agent-composer-hint {
+  font-size: 10.5px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+}
+
+/* API Spec Modal */
+.vw-agent-spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vw-agent-spec-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  background: var(--bg-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.vw-agent-spec-path {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-0);
+  word-break: break-all;
+}
+
+.vw-agent-spec-summary {
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+/* ============================================================
  * Responsive Mobile Drawer & Compact Layout (<= 860px)
  * ============================================================ */
 
@@ -2120,6 +2780,16 @@ a:hover {
     width: 32px;
     height: 32px;
   }
+
+  .vw-agent-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+
+  .vw-agent-toggle-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
 }
 
 /* ============================================================
@@ -2208,6 +2878,47 @@ html[dir="rtl"] .vw-audit-row.is-warn {
   border-right-color: var(--warn);
 }
 
+html[dir="rtl"] .vw-agent-drawer {
+  right: auto;
+  left: 0;
+  border-left: 0;
+  border-right: 1px solid var(--border-strong);
+  transform: translateX(-104%);
+}
+
+html[dir="rtl"] .vw-agent-drawer.is-open {
+  transform: translateX(0);
+}
+
+html[dir="rtl"] .vw-agent-chip {
+  text-align: right;
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--accent-violet);
+}
+
+html[dir="rtl"] .vw-agent-msg.is-user {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--accent-cyan);
+}
+
+html[dir="rtl"] .vw-agent-msg.is-assistant {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--accent-violet);
+}
+
+html[dir="rtl"] .vw-agent-action-card {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--accent-cyan);
+}
+
+html[dir="rtl"] .vw-agent-action-card.is-ok {
+  border-right-color: var(--success);
+}
+
+html[dir="rtl"] .vw-agent-action-card.is-error {
+  border-right-color: var(--danger);
+}
+
 @media (max-width: 860px) {
   html[dir="rtl"] .vw-sidebar {
     left: auto;
@@ -2217,5 +2928,9 @@ html[dir="rtl"] .vw-audit-row.is-warn {
 
   html[dir="rtl"] .vw-sidebar.is-open {
     transform: translateX(0);
+  }
+
+  html[dir="rtl"] .vw-agent-drawer {
+    border-right: 0;
   }
 }

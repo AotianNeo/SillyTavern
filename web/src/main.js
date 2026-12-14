@@ -6,7 +6,7 @@
  */
 
 import * as api from './api.js';
-import { store, el, onState, emitState, showToast } from './state.js';
+import { store, el, onState, emitState, showToast, getUserName } from './state.js';
 import {
   initI18n,
   setLanguage,
@@ -23,6 +23,7 @@ import { createWorldInfoView } from './views/worldinfo.js';
 import { createPresetsView, normalizeSecretsList, normalizeEngineStatus } from './views/presets.js';
 import { createSyncView } from './views/sync.js';
 import { createPocketAgentView } from './views/pocketagent.js';
+import { createAgentDrawer } from './views/agent_drawer.js';
 
 function getNavItems() {
   return [
@@ -165,17 +166,611 @@ async function boot() {
     onClick: () => focusQuickFilter(),
   });
 
+  const agentToggleDot = el('span', { className: 'vw-agent-toggle-dot', 'aria-hidden': 'true' });
+  const agentToggleText = el('span', { textContent: `✦ ${t('AI Agent')}` });
+  const agentToggleBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-sm vw-agent-toggle-btn',
+    dataset: { testid: 'agent-toggle-btn' },
+    title: t('Toggle AI Control Agent (Cmd/Ctrl+J)'),
+    'aria-expanded': 'false',
+    onClick: () => toggleAgentDrawer(),
+  }, agentToggleDot, agentToggleText);
+
   const topbar = el(
     'header',
     { className: 'vw-topbar' },
     el('div', { className: 'vw-topbar-left' }, mobileMenuBtn, brand),
     nav,
-    el('div', { className: 'vw-topbar-right' }, langSelect, themeBtn, quickJumpBtn, statusPill),
+    el('div', { className: 'vw-topbar-right' }, agentToggleBtn, langSelect, themeBtn, quickJumpBtn, statusPill),
   );
 
   const workspace = el('div', { className: 'vw-workspace' });
 
-  appRoot.replaceChildren(topbar, workspace);
+  let agentDrawer = null;
+
+  function setAgentDrawerOpen(open) {
+    const next = Boolean(open);
+    store.agentDrawerOpen = next;
+    appRoot.classList.toggle('vw-agent-open', next);
+    if (agentDrawer) {
+      agentDrawer.setOpen(next);
+    } else {
+      emitState('agent');
+    }
+  }
+
+  function toggleAgentDrawer() {
+    setAgentDrawerOpen(!store.agentDrawerOpen);
+  }
+
+  function updateAgentToggleUI() {
+    const isOpen = Boolean(store.agentDrawerOpen);
+    const isBusy = Boolean(store.agentBusy);
+    agentToggleBtn.classList.toggle('is-active', isOpen);
+    agentToggleBtn.classList.toggle('is-busy', isBusy);
+    agentToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    appRoot.classList.toggle('vw-agent-open', isOpen);
+  }
+
+  function getUIContext() {
+    return {
+      active_view: store.view,
+      active_character: store.activeCharacterAvatar || '',
+      active_chat_file: store.activeChatFile || '',
+      active_room_id: store.activeRoomId || '',
+      theme: currentTheme,
+      language: getLanguage(),
+    };
+  }
+
+  // ============================================================
+  // Live Resource Auto-Refresh & UI Action Executor
+  // ============================================================
+  const pendingResources = new Set();
+  let refreshTimer = 0;
+
+  function isUserEditingWorkspace() {
+    const active = document.activeElement;
+    if (!active || !workspace.contains(active)) return false;
+    return /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || Boolean(active.isContentEditable);
+  }
+
+  function normalizeStringList(res, ...keys) {
+    return unwrapArray(res, ...keys)
+      .map((item) => (typeof item === 'string' ? item : (item?.name || item?.file || '')))
+      .filter(Boolean);
+  }
+
+  function extractChatFileName(item) {
+    if (typeof item === 'string') return item;
+    if (item && typeof item === 'object') {
+      return item.file_name || item.file || item.name || '';
+    }
+    return '';
+  }
+
+  function refreshResources(resources) {
+    if (!resources) return;
+    const list = Array.isArray(resources) ? resources : [resources];
+    let added = false;
+    for (const item of list) {
+      const norm = String(item || '').trim().toLowerCase();
+      if (norm) {
+        pendingResources.add(norm);
+        added = true;
+      }
+    }
+    if (!added) return;
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+    }
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = 0;
+      const batch = Array.from(pendingResources);
+      pendingResources.clear();
+      flushResourceRefresh(batch);
+    }, 40);
+  }
+
+  async function flushResourceRefresh(batch) {
+    if (!Array.isArray(batch) || batch.length === 0) return;
+    const batchSet = new Set(batch);
+    const jobs = [];
+    let languageChanged = false;
+    let activeCharacterRemoved = false;
+
+    if (batchSet.has('characters')) {
+      jobs.push(
+        api.listCharacters().then(async (res) => {
+          store.characters = unwrapArray(res, 'characters', 'items');
+          if (store.activeCharacterAvatar) {
+            const existing = store.characters.find((c) => c.avatar === store.activeCharacterAvatar);
+            if (existing) {
+              try {
+                const full = await api.getCharacter(store.activeCharacterAvatar);
+                store.activeCharacter = full || existing;
+              } catch {
+                store.activeCharacter = existing;
+              }
+            } else {
+              activeCharacterRemoved = true;
+              store.activeCharacterAvatar = null;
+              store.activeCharacter = null;
+              store.chats = [];
+              store.activeChatFile = null;
+              store.messages = [];
+            }
+          }
+          emitState('characters');
+        }),
+      );
+    }
+
+    if (batchSet.has('worlds')) {
+      jobs.push(
+        api.listWorlds().then((res) => {
+          store.worlds = normalizeStringList(res, 'worlds', 'books', 'items');
+          emitState('worlds');
+        }),
+      );
+    }
+
+    if (batchSet.has('presets')) {
+      jobs.push(
+        api.listPresets().then((res) => {
+          store.presets = normalizeStringList(res, 'presets', 'items');
+          emitState('presets');
+        }),
+      );
+    }
+
+    if (batchSet.has('rooms')) {
+      jobs.push(
+        api.listRooms().then((res) => {
+          store.rooms = unwrapArray(res, 'rooms', 'items');
+          emitState('rooms');
+        }),
+      );
+    }
+
+    if (batchSet.has('settings')) {
+      jobs.push(
+        api.getSettings().then(async (res) => {
+          if (res && typeof res === 'object') {
+            store.settings = res;
+            if (
+              (res.voidwaifu_theme === 'obsidian' || res.voidwaifu_theme === 'light') &&
+              res.voidwaifu_theme !== currentTheme
+            ) {
+              applyTheme(res.voidwaifu_theme, false);
+            }
+            if (res.language && typeof res.language === 'string') {
+              const savedLang = normalizeLanguage(res.language);
+              if (savedLang && savedLang !== getLanguage()) {
+                languageChanged = true;
+                await setLanguage(savedLang, false);
+              }
+            }
+            emitState('settings');
+          }
+        }),
+      );
+    }
+
+    if (batchSet.has('chats')) {
+      jobs.push(
+        (async () => {
+          if (store.activeCharacterAvatar && !store.streaming) {
+            try {
+              const chatsRes = await api.listChats(store.activeCharacterAvatar);
+              store.chats = unwrapArray(chatsRes, 'chats', 'files', 'items');
+              const targetFile = store.activeChatFile || extractChatFileName(store.chats[0]);
+              if (targetFile) {
+                try {
+                  const data = await api.getChat(store.activeCharacterAvatar, targetFile);
+                  store.activeChatFile = data?.file_name || data?.file || targetFile;
+                  store.chatHeader = data?.header || {};
+                  store.messages = Array.isArray(data?.messages) ? data.messages : [];
+                  store.chatSize = Number(data?.file_size ?? data?.size ?? 0);
+                  store.chatTailHash = String(data?.tail_hash || data?.tailHash || '');
+                } catch {
+                  const fallbackFile = extractChatFileName(store.chats[0]);
+                  if (fallbackFile && fallbackFile !== targetFile) {
+                    const data = await api.getChat(store.activeCharacterAvatar, fallbackFile);
+                    store.activeChatFile = data?.file_name || data?.file || fallbackFile;
+                    store.chatHeader = data?.header || {};
+                    store.messages = Array.isArray(data?.messages) ? data.messages : [];
+                    store.chatSize = Number(data?.file_size ?? data?.size ?? 0);
+                    store.chatTailHash = String(data?.tail_hash || data?.tailHash || '');
+                  } else {
+                    store.activeChatFile = null;
+                    store.messages = [];
+                  }
+                }
+              }
+            } catch {
+              // Ignore transient chat reload failures
+            }
+          }
+          emitState('chats');
+        })(),
+      );
+    }
+
+    if (batchSet.has('sync')) {
+      jobs.push(
+        api.getSyncStatus().then((res) => {
+          store.syncStatus = res;
+          emitState('sync');
+        }),
+      );
+    }
+
+    if (batchSet.has('pocketagent')) {
+      jobs.push(
+        api.getPocketAgentStatus().then((res) => {
+          store.pocketAgentStatus = res;
+          emitState('pocketagent');
+        }),
+      );
+    }
+
+    if (batchSet.has('engines')) {
+      jobs.push(
+        api.getEngineStatus().then((res) => {
+          if (res) {
+            store.engines = normalizeEngineStatus(res);
+            emitState('engines');
+          }
+        }),
+      );
+    }
+
+    if (batchSet.has('secrets')) {
+      jobs.push(
+        api.getSecrets().then((res) => {
+          store.secrets = normalizeSecretsList(res);
+          emitState('secrets');
+        }),
+      );
+    }
+
+    await Promise.allSettled(jobs);
+
+    // Language switch already triggers mountView via onLanguageChange
+    if (languageChanged) return;
+
+    const editing = isUserEditingWorkspace();
+    const view = store.view;
+
+    if (view === 'characters' && batchSet.has('characters')) {
+      if (!editing) {
+        mountView('characters');
+      } else {
+        activeViewController?.refresh?.();
+      }
+    } else if (view === 'worldinfo' && (batchSet.has('worlds') || batchSet.has('settings'))) {
+      if (!editing) {
+        mountView('worldinfo');
+      } else {
+        activeViewController?.refresh?.();
+      }
+    } else if (
+      view === 'presets' &&
+      (batchSet.has('presets') || batchSet.has('settings') || batchSet.has('engines') || batchSet.has('secrets'))
+    ) {
+      if (!editing) {
+        mountView('presets');
+      } else {
+        activeViewController?.refresh?.();
+      }
+    } else if (view === 'rooms' && batchSet.has('rooms') && !store.roomStreaming) {
+      if (!editing) {
+        mountView('rooms');
+      } else {
+        activeViewController?.refresh?.();
+      }
+    } else if (view === 'sync' && batchSet.has('sync')) {
+      activeViewController?.refresh?.();
+    } else if (view === 'pocketagent' && batchSet.has('pocketagent')) {
+      activeViewController?.refresh?.();
+    } else if (view === 'chat' && !store.streaming) {
+      if (batchSet.has('chats') || activeCharacterRemoved) {
+        mountView('chat');
+      } else if (batchSet.has('characters')) {
+        activeViewController?.refresh?.();
+      }
+    }
+  }
+
+  let lastUIActionKey = '';
+  let lastUIActionTime = 0;
+
+  function resolveViewId(raw) {
+    const key = String(raw || '').trim().toLowerCase();
+    const aliases = {
+      chat: 'chat',
+      rooms: 'rooms',
+      room: 'rooms',
+      arena: 'rooms',
+      characters: 'characters',
+      character: 'characters',
+      chars: 'characters',
+      worldinfo: 'worldinfo',
+      world_info: 'worldinfo',
+      worlds: 'worldinfo',
+      world: 'worldinfo',
+      lorebook: 'worldinfo',
+      presets: 'presets',
+      preset: 'presets',
+      engines: 'presets',
+      settings: 'presets',
+      sync: 'sync',
+      cloud: 'sync',
+      pocketagent: 'pocketagent',
+      pocket_agent: 'pocketagent',
+      pa: 'pocketagent',
+    };
+    return aliases[key] || null;
+  }
+
+  function findCharacterMatch(params) {
+    const rawAvatar = String(params?.avatar || params?.character || '').trim();
+    const rawName = String(params?.name || '').trim();
+    const queries = [rawAvatar, rawName].filter(Boolean);
+    if (queries.length === 0) return null;
+
+    const stripExt = (s) => s.replace(/\.(png|json|webp|jpg|jpeg)$/i, '').toLowerCase();
+
+    for (const q of queries) {
+      const exactAvatar = store.characters.find((c) => c.avatar === q);
+      if (exactAvatar) return exactAvatar;
+    }
+    for (const q of queries) {
+      const ql = q.toLowerCase();
+      const ciAvatar = store.characters.find((c) => String(c.avatar || '').toLowerCase() === ql);
+      if (ciAvatar) return ciAvatar;
+    }
+    for (const q of queries) {
+      const exactName = store.characters.find((c) => c.name === q);
+      if (exactName) return exactName;
+    }
+    for (const q of queries) {
+      const ql = q.toLowerCase();
+      const ciName = store.characters.find((c) => String(c.name || '').toLowerCase() === ql);
+      if (ciName) return ciName;
+    }
+    for (const q of queries) {
+      const qs = stripExt(q);
+      const stemHit = store.characters.find(
+        (c) => stripExt(String(c.avatar || '')) === qs || stripExt(String(c.name || '')) === qs,
+      );
+      if (stemHit) return stemHit;
+    }
+    for (const q of queries) {
+      const ql = q.toLowerCase();
+      const subHit = store.characters.find(
+        (c) =>
+          String(c.name || '').toLowerCase().includes(ql) ||
+          String(c.avatar || '').toLowerCase().includes(ql),
+      );
+      if (subHit) return subHit;
+    }
+    return null;
+  }
+
+  async function executeUIAction(action, params = {}) {
+    const normalizedAction = String(action || '').trim().toLowerCase();
+    if (!normalizedAction) return;
+
+    const safeParams = params && typeof params === 'object' ? params : {};
+    let fingerprint = normalizedAction;
+    try {
+      fingerprint = `${normalizedAction}:${JSON.stringify(safeParams)}`;
+    } catch {
+      fingerprint = normalizedAction;
+    }
+    const now = Date.now();
+    if (fingerprint === lastUIActionKey && now - lastUIActionTime < 220) {
+      return;
+    }
+    lastUIActionKey = fingerprint;
+    lastUIActionTime = now;
+
+    if (normalizedAction === 'navigate') {
+      const targetView = resolveViewId(safeParams.view || safeParams.target || safeParams.route);
+      if (targetView) {
+        store.view = targetView;
+        store.mobileDrawerOpen = false;
+        emitState('drawer');
+        emitState('view');
+      }
+      return;
+    }
+
+    if (normalizedAction === 'select_character') {
+      try {
+        const charsRes = await api.listCharacters();
+        store.characters = unwrapArray(charsRes, 'characters', 'items');
+        emitState('characters');
+      } catch {
+        // Proceed with existing character cache
+      }
+
+      const matched = findCharacterMatch(safeParams);
+      const targetAvatar = matched?.avatar || String(safeParams.avatar || '').trim();
+      if (!targetAvatar) {
+        store.view = 'characters';
+        store.mobileDrawerOpen = false;
+        emitState('drawer');
+        emitState('view');
+        return;
+      }
+
+      store.activeCharacterAvatar = targetAvatar;
+      store.activeCharacter = matched || null;
+      store.activeChatFile = safeParams.chat_file ? String(safeParams.chat_file) : null;
+      store.chats = [];
+      store.messages = [];
+      store.chatHeader = {};
+      store.chatSize = 0;
+      store.chatTailHash = '';
+
+      try {
+        const [fullCard, chatsRes] = await Promise.all([
+          api.getCharacter(targetAvatar).catch(() => matched || null),
+          api.listChats(targetAvatar).catch(() => []),
+        ]);
+        store.activeCharacter = fullCard || matched || null;
+        store.chats = unwrapArray(chatsRes, 'chats', 'files', 'items');
+
+        let chatFile = store.activeChatFile || extractChatFileName(store.chats[0]);
+        if (!chatFile) {
+          const created = await api.createChat(targetAvatar, getUserName());
+          chatFile = extractChatFileName(created);
+          const refreshedChats = await api.listChats(targetAvatar).catch(() => []);
+          store.chats = unwrapArray(refreshedChats, 'chats', 'files', 'items');
+          if (!chatFile) {
+            chatFile = extractChatFileName(store.chats[0]);
+          }
+          if (!chatFile && created && Array.isArray(created.messages)) {
+            store.activeChatFile = 'chat.jsonl';
+            store.chatHeader = created.header || {};
+            store.messages = created.messages;
+          }
+        }
+
+        if (chatFile) {
+          const chatData = await api.getChat(targetAvatar, chatFile);
+          store.activeChatFile = chatData?.file_name || chatData?.file || chatFile;
+          store.chatHeader = chatData?.header || {};
+          store.messages = Array.isArray(chatData?.messages) ? chatData.messages : [];
+          store.chatSize = Number(chatData?.file_size ?? chatData?.size ?? 0);
+          store.chatTailHash = String(chatData?.tail_hash || chatData?.tailHash || '');
+        }
+      } catch {
+        // Fallback: chat view will still mount with activeCharacterAvatar selected
+      }
+
+      store.view = 'chat';
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+      emitState('view');
+      return;
+    }
+
+    if (normalizedAction === 'select_room') {
+      try {
+        const roomsRes = await api.listRooms();
+        store.rooms = unwrapArray(roomsRes, 'rooms', 'items');
+        emitState('rooms');
+      } catch {
+        // Use cached rooms
+      }
+
+      const rawId = String(safeParams.room_id || safeParams.id || '').trim();
+      const rawName = String(safeParams.name || '').trim();
+      let resolvedId = rawId;
+      if (store.rooms.length > 0) {
+        const hit =
+          store.rooms.find((r) => rawId && r.id === rawId) ||
+          store.rooms.find((r) => rawId && String(r.id || '').toLowerCase() === rawId.toLowerCase()) ||
+          store.rooms.find((r) => rawName && String(r.name || '').toLowerCase() === rawName.toLowerCase()) ||
+          (rawId
+            ? store.rooms.find((r) => String(r.name || '').toLowerCase() === rawId.toLowerCase())
+            : null);
+        if (hit && hit.id) {
+          resolvedId = hit.id;
+        }
+      }
+
+      if (resolvedId) {
+        store.activeRoomId = resolvedId;
+      }
+      store.view = 'rooms';
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+      emitState('view');
+      return;
+    }
+
+    if (normalizedAction === 'select_world') {
+      try {
+        const worldsRes = await api.listWorlds();
+        store.worlds = normalizeStringList(worldsRes, 'worlds', 'books', 'items');
+        emitState('worlds');
+      } catch {
+        // Use cached worlds
+      }
+
+      const rawName = String(safeParams.name || safeParams.world || safeParams.book || '').trim();
+      if (rawName) {
+        const exact = store.worlds.find((w) => w === rawName);
+        const ci = store.worlds.find((w) => w.toLowerCase() === rawName.toLowerCase());
+        store.activeWorldName = exact || ci || rawName;
+      }
+      store.view = 'worldinfo';
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+      emitState('view');
+      return;
+    }
+
+    if (normalizedAction === 'select_preset') {
+      try {
+        const presetsRes = await api.listPresets();
+        store.presets = normalizeStringList(presetsRes, 'presets', 'items');
+        emitState('presets');
+      } catch {
+        // Use cached presets
+      }
+
+      const rawName = String(safeParams.name || safeParams.preset || '').trim();
+      if (rawName) {
+        const exact = store.presets.find((p) => p === rawName);
+        const ci = store.presets.find((p) => p.toLowerCase() === rawName.toLowerCase());
+        store.activePresetName = exact || ci || rawName;
+      }
+      store.view = 'presets';
+      store.mobileDrawerOpen = false;
+      emitState('drawer');
+      emitState('view');
+      return;
+    }
+
+    if (normalizedAction === 'set_theme') {
+      const rawTheme = String(safeParams.theme || '').trim().toLowerCase();
+      if (rawTheme === 'toggle') {
+        applyTheme(currentTheme === 'light' ? 'obsidian' : 'light', true);
+      } else if (rawTheme === 'dark' || rawTheme === 'obsidian') {
+        applyTheme('obsidian', true);
+      } else if (rawTheme === 'light' || rawTheme === 'porcelain') {
+        applyTheme('light', true);
+      }
+      return;
+    }
+
+    if (normalizedAction === 'set_language') {
+      const rawLang = String(safeParams.language || safeParams.lang || '').trim();
+      if (rawLang) {
+        const nextLang = normalizeLanguage(rawLang);
+        if (store.settings && typeof store.settings === 'object') {
+          store.settings.language = nextLang;
+        }
+        await setLanguage(nextLang, true);
+      }
+    }
+  }
+
+  agentDrawer = createAgentDrawer({
+    getUIContext,
+    onRefreshResources: refreshResources,
+    onUIAction: executeUIAction,
+    onClose: () => setAgentDrawerOpen(false),
+  });
+
+  appRoot.replaceChildren(topbar, workspace, agentDrawer.root);
 
   // ============================================================
   // View Mounting & Live i18n Re-Labeling
@@ -241,6 +836,8 @@ async function boot() {
     themeBtn.title = t('Toggle Light / Dark theme');
     themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
     quickJumpBtn.title = t('Quick character filter (Cmd/Ctrl+K)');
+    agentToggleBtn.title = t('Toggle AI Control Agent (Cmd/Ctrl+J)');
+    agentToggleText.textContent = `✦ ${t('AI Agent')}`;
     langSelect.setAttribute('aria-label', t('Language'));
     langSelect.title = t('Language');
     langSelect.value = getLanguage();
@@ -259,21 +856,44 @@ async function boot() {
     });
   }
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K)
+  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+J)
   document.addEventListener('keydown', (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
       focusQuickFilter();
+    } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'j') {
+      ev.preventDefault();
+      toggleAgentDrawer();
     }
   });
 
   onState('view', () => mountView(store.view));
   onState('streaming', updateHealthBadge);
   onState('health', updateHealthBadge);
+  onState('agent', updateAgentToggleUI);
   onLanguageChange(() => {
     updateTopbarLabels();
     mountView(store.view);
   });
+
+  updateAgentToggleUI();
+
+  // Subscribe to backend live SSE resource & UI action bus (/api/v1/events)
+  const unsubscribeLiveEvents = api.subscribeLiveEvents((ev) => {
+    const type = String(ev?.type || '');
+    if (type === 'resource.changed') {
+      const resources = ev.resources || ev.payload?.resources || ev.data?.resources;
+      refreshResources(resources);
+    } else if (type === 'ui.action') {
+      const action = ev.action || ev.ui_action || ev.payload?.action || ev.data?.action;
+      const params =
+        (ev.payload && typeof ev.payload === 'object' ? ev.payload : null) ||
+        (ev.params && typeof ev.params === 'object' ? ev.params : null) ||
+        (ev.data && typeof ev.data === 'object' ? ev.data : {});
+      executeUIAction(action, params);
+    }
+  });
+  window.addEventListener('beforeunload', unsubscribeLiveEvents);
 
   // Mount initial view immediately so first paint happens in <16ms
   mountView(store.view);

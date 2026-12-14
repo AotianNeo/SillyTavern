@@ -25,6 +25,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/compat"
 	"voidwaifu/internal/config"
 	"voidwaifu/internal/engine"
@@ -73,6 +74,8 @@ type Server struct {
 	rooms       *multiagent.Orchestrator
 	syncMgr     *syncpkg.Manager
 	paMgr       *pocketagent.Manager
+	eventBus    *agent.EventBus
+	agentCtrl   *agent.Controller
 	devWebDir   string
 	startTime   time.Time
 	handler     http.Handler
@@ -112,6 +115,8 @@ func New(opts Options) *Server {
 		paMgr = pocketagent.NewManager(cfg.DataRoot, exePath)
 	}
 
+	eventBus := agent.NewEventBus()
+
 	s := &Server{
 		cfg:       cfg,
 		store:     opts.Store,
@@ -120,9 +125,13 @@ func New(opts Options) *Server {
 		rooms:     rooms,
 		syncMgr:   syncMgr,
 		paMgr:     paMgr,
+		eventBus:  eventBus,
 		devWebDir: strings.TrimSpace(opts.DevWebDir),
 		startTime: time.Now(),
 	}
+	s.agentCtrl = agent.NewController(llmClient, eventBus, func() http.Handler {
+		return s.handler
+	})
 
 	if s.devWebDir == "" {
 		s.initStaticCache()
@@ -143,6 +152,7 @@ func New(opts Options) *Server {
 	limiter := NewRateLimiter(300, 600)
 
 	var h http.Handler = optionsHandler
+	h = s.liveBroadcastMiddleware(h)
 	h = CompressionMiddleware(h)
 	h = CSRFGuard(h)
 	h = BasicAuth(cfg)(h)

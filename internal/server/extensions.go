@@ -8,7 +8,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/llm"
 	"voidwaifu/internal/multiagent"
 	syncpkg "voidwaifu/internal/sync"
@@ -47,6 +49,11 @@ func (s *Server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/pocketagent/start", s.handlePAStart)
 	mux.HandleFunc("POST /api/v1/pocketagent/stop", s.handlePAStop)
 	mux.HandleFunc("GET /api/v1/pocketagent/logs", s.handlePALogs)
+
+	// Built-In Natural-Language AI Control Agent & Live UI Event Bus
+	mux.HandleFunc("GET /api/v1/agent/spec", s.handleAgentSpec)
+	mux.HandleFunc("POST /api/v1/agent/run", s.handleAgentRun)
+	mux.HandleFunc("GET /api/v1/events", s.handleLiveEvents)
 }
 
 // --- CLI Engine Status ---
@@ -540,5 +547,162 @@ func (s *Server) handlePALogs(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"lines": out,
+	})
+}
+
+// --- Built-In Natural-Language AI Control Agent & Live UI Event Bus ---
+
+func (s *Server) handleAgentSpec(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, agent.BuildAPISpec())
+}
+
+func (s *Server) handleAgentRun(w http.ResponseWriter, r *http.Request) {
+	if s.agentCtrl == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "control agent unavailable")
+		return
+	}
+
+	var req struct {
+		agent.RunRequest
+		Stream *bool `json:"stream,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		writeJSONError(w, http.StatusBadRequest, "prompt is required")
+		return
+	}
+
+	stream := true
+	if req.Stream != nil {
+		stream = *req.Stream
+	}
+	if !stream {
+		res, err := s.agentCtrl.Run(r.Context(), req.RunRequest, nil)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	writeEvent := func(ev agent.AgentEvent) {
+		payload, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		evType := ev.Type
+		if evType == "" {
+			evType = "message"
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evType, payload)
+		flusher.Flush()
+	}
+
+	_, err := s.agentCtrl.Run(r.Context(), req.RunRequest, writeEvent)
+	if err != nil && r.Context().Err() == nil {
+		flusher.Flush()
+	}
+}
+
+func (s *Server) handleLiveEvents(w http.ResponseWriter, r *http.Request) {
+	if s.eventBus == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "event bus unavailable")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	ch, cancel := s.eventBus.Subscribe()
+	defer cancel()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			payload, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			flusher.Flush()
+		}
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+// liveBroadcastMiddleware notifies connected browsers whenever an external mutating API call succeeds.
+func (s *Server) liveBroadcastMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.eventBus == nil || r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		resources := agent.ResourcesForAPIPath(r.Method, r.URL.Path)
+		if len(resources) == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if rec.status >= 200 && rec.status < 300 {
+			s.eventBus.Publish(agent.LiveEvent{
+				Type:      "resource.changed",
+				Resources: resources,
+				Payload: map[string]any{
+					"path": r.URL.Path,
+				},
+			})
+		}
 	})
 }

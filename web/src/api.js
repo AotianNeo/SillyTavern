@@ -601,3 +601,71 @@ export function getPocketAgentLogs(lines = 100) {
   const count = Math.max(1, Math.min(2000, Number(lines) || 100));
   return request(`/api/v1/pocketagent/logs?lines=${encodeURIComponent(String(count))}`);
 }
+
+// ============================================================
+// AI Control Agent & Live Resource Event Bus (/api/v1/agent/*, /api/v1/events)
+// ============================================================
+
+export function getAgentSpec() {
+  return request('/api/v1/agent/spec');
+}
+
+/**
+ * Streams an AI Control Agent execution run from POST /api/v1/agent/run via SSE.
+ * Emits agent.started, agent.step, agent.delta, agent.action.started,
+ * agent.action.completed, agent.ui_refresh, agent.completed, and error events.
+ *
+ * @param {Record<string, any>} payload
+ * @param {(ev: Record<string, any>) => void} onEvent
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+export function runAgentStream(payload, onEvent, signal) {
+  return streamSSE('/api/v1/agent/run', payload, onEvent, signal, 'AI Agent run failed');
+}
+
+/**
+ * Subscribes to the live backend SSE resource & UI action bus (GET /api/v1/events).
+ * Handles both unnamed JSON `message` frames and named `resource.changed` / `ui.action` frames.
+ *
+ * @param {(ev: Record<string, any>) => void} onEvent
+ * @returns {() => void} Cleanup function closing the EventSource.
+ */
+export function subscribeLiveEvents(onEvent) {
+  if (typeof EventSource === 'undefined' || typeof onEvent !== 'function') {
+    return () => {};
+  }
+
+  let closed = false;
+  const es = new EventSource('/api/v1/events');
+
+  const handleMessage = (fallbackType) => (msgEvent) => {
+    if (closed || !msgEvent || typeof msgEvent.data !== 'string') return;
+    const raw = msgEvent.data.trim();
+    if (!raw || raw === 'ping' || raw === 'keepalive') return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        if (!parsed.type && fallbackType) {
+          parsed.type = fallbackType;
+        }
+        onEvent(parsed);
+      }
+    } catch {
+      // Ignore non-JSON heartbeat payloads
+    }
+  };
+
+  es.onmessage = handleMessage('message');
+  es.addEventListener('resource.changed', handleMessage('resource.changed'));
+  es.addEventListener('ui.action', handleMessage('ui.action'));
+
+  return () => {
+    closed = true;
+    try {
+      es.close();
+    } catch {
+      // Ignore close errors
+    }
+  };
+}
