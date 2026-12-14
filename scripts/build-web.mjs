@@ -8,7 +8,8 @@
  */
 
 import * as esbuild from 'esbuild';
-import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -61,8 +62,19 @@ async function main() {
       legalComments: 'none',
       charset: 'utf8',
     }),
-    copyFile(path.join(webRoot, 'index.html'), path.join(distDir, 'index.html')),
   ]);
+
+  const [jsRaw, cssRaw, htmlTemplate] = await Promise.all([
+    readFile(path.join(distDir, 'app.js')),
+    readFile(path.join(distDir, 'app.css')),
+    readFile(path.join(webRoot, 'index.html'), 'utf8'),
+  ]);
+  const jsHash = createHash('sha256').update(jsRaw).digest('hex').slice(0, 8);
+  const cssHash = createHash('sha256').update(cssRaw).digest('hex').slice(0, 8);
+  const bustedHtml = htmlTemplate
+    .replace('href="/app.css"', `href="/app.css?v=${cssHash}"`)
+    .replace('src="/app.js"', `src="/app.js?v=${jsHash}"`);
+  await writeFile(path.join(distDir, 'index.html'), bustedHtml, 'utf8');
 
   const assets = await Promise.all([
     measureAsset('web/dist/app.js', path.join(distDir, 'app.js')),
