@@ -4,8 +4,8 @@
   "description": "High-performance local LLM roleplay studio compatible with SillyTavern cards, World Info, presets, and JSONL chats.",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#09090D",
-  "background_color": "#09090D",
+  "theme_color": "#F4F5F8",
+  "background_color": "#F4F5F8",
   "icons": [
     {
       "src": "/assets/apple-icon-57x57.png",

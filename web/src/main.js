@@ -92,6 +92,30 @@ function boot() {
   const statusLabel = el('span', { className: 'vw-status-text-hide-sm', textContent: 'connecting' });
   const statusPill = el('div', { className: 'vw-status-pill', title: 'Backend health status' }, statusDot, statusLabel);
 
+  let currentTheme = document.documentElement.dataset.theme === 'obsidian' ? 'obsidian' : 'light';
+  const themeBtn = el('button', {
+    type: 'button',
+    className: 'vw-btn vw-btn-sm vw-mono',
+    title: 'Toggle Light / Dark theme',
+    textContent: currentTheme === 'light' ? '☾ Dark' : '☀ Light',
+    onClick: () => {
+      applyTheme(currentTheme === 'light' ? 'obsidian' : 'light', true);
+    },
+  });
+
+  function applyTheme(theme, persist) {
+    currentTheme = theme === 'obsidian' ? 'obsidian' : 'light';
+    document.documentElement.dataset.theme = currentTheme;
+    themeBtn.textContent = currentTheme === 'light' ? '☾ Dark' : '☀ Light';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', currentTheme === 'light' ? '#F4F5F8' : '#09090D');
+    }
+    if (persist) {
+      api.patchSettings({ voidwaifu_theme: currentTheme }).catch(() => {});
+    }
+  }
+
   const quickJumpBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-mono',
@@ -105,7 +129,7 @@ function boot() {
     { className: 'vw-topbar' },
     el('div', { className: 'vw-topbar-left' }, mobileMenuBtn, brand),
     nav,
-    el('div', { className: 'vw-topbar-right' }, quickJumpBtn, statusPill),
+    el('div', { className: 'vw-topbar-right' }, themeBtn, quickJumpBtn, statusPill),
   );
 
   const workspace = el('div', { className: 'vw-workspace' });
@@ -215,6 +239,9 @@ function boot() {
 
     if (settingsR.status === 'fulfilled' && settingsR.value && typeof settingsR.value === 'object') {
       store.settings = settingsR.value;
+      if (settingsR.value.voidwaifu_theme === 'obsidian' || settingsR.value.voidwaifu_theme === 'light') {
+        applyTheme(settingsR.value.voidwaifu_theme, false);
+      }
       emitState('settings');
     }
 

@@ -1,8 +1,95 @@
-/* VoidWaifu — Neo-Brutalist Obsidian UI
+/* VoidWaifu — Daylight Porcelain Light UI (with optional Obsidian dark theme)
  * Zero external CDN dependencies, 60 FPS zero-truncation long-chat, strict mobile stability.
  */
 
-:root {
+:root,
+:root[data-theme="light"] {
+  --bg-0: #F4F5F8;
+  --bg-1: #FFFFFF;
+  --bg-2: #F8F9FC;
+  --bg-3: #ECEFF5;
+  --bg-elev: #FFFFFF;
+  --border: #E2E6F0;
+  --border-strong: #C5CCDC;
+  --accent-magenta: #E11D74;
+  --accent-magenta-hover: #C81566;
+  --accent-magenta-border: #BE185D;
+  --accent-violet: #6D28D9;
+  --accent-cyan: #0284C7;
+  --accent-grad: linear-gradient(135deg, #E11D74 0%, #6D28D9 52%, #0284C7 100%);
+  --text-0: #11131C;
+  --text-1: #474D61;
+  --text-2: #767E96;
+  --danger: #DC2626;
+  --success: #059669;
+  --warn: #D97706;
+  --root-glow-1: rgba(109, 40, 217, 0.055);
+  --root-glow-2: rgba(225, 29, 116, 0.045);
+  --sidebar-sub-bg: #F8F9FC;
+  --roster-bar-bg: rgba(255, 255, 255, 0.92);
+  --btn-accent-bg: rgba(109, 40, 217, 0.09);
+  --btn-accent-hover: rgba(109, 40, 217, 0.16);
+  --btn-accent-text: #5B21B6;
+  --btn-cyan-bg: rgba(2, 132, 199, 0.09);
+  --btn-cyan-border: rgba(2, 132, 199, 0.36);
+  --btn-cyan-hover: rgba(2, 132, 199, 0.16);
+  --btn-danger-bg: rgba(220, 38, 38, 0.08);
+  --btn-danger-border: rgba(220, 38, 38, 0.38);
+  --btn-danger-text: #B91C1C;
+  --btn-danger-hover: #DC2626;
+  --pill-magenta-bg: rgba(225, 29, 116, 0.09);
+  --pill-magenta-border: rgba(225, 29, 116, 0.28);
+  --pill-magenta-text: #BE185D;
+  --pill-violet-bg: rgba(109, 40, 217, 0.09);
+  --pill-violet-border: rgba(109, 40, 217, 0.28);
+  --pill-violet-text: #5B21B6;
+  --pill-cyan-bg: rgba(2, 132, 199, 0.09);
+  --pill-cyan-border: rgba(2, 132, 199, 0.28);
+  --pill-green-bg: rgba(5, 150, 105, 0.1);
+  --pill-green-border: rgba(5, 150, 105, 0.3);
+  --pill-green-text: #047857;
+  --pill-warn-bg: rgba(217, 119, 6, 0.1);
+  --pill-warn-border: rgba(217, 119, 6, 0.32);
+  --pill-warn-text: #B45309;
+  --hydrate-bg: rgba(109, 40, 217, 0.08);
+  --hydrate-border: rgba(109, 40, 217, 0.24);
+  --hydrate-text: #5B21B6;
+  --msg-user-bg: #F8FAFF;
+  --msg-sys-bg: rgba(109, 40, 217, 0.05);
+  --stream-border: rgba(2, 132, 199, 0.45);
+  --stream-ring: rgba(2, 132, 199, 0.16);
+  --reasoning-bg: #F6F3FF;
+  --reasoning-border: rgba(109, 40, 217, 0.25);
+  --reasoning-summary: #5B21B6;
+  --reasoning-divider: rgba(109, 40, 217, 0.15);
+  --reasoning-body-bg: #FBF9FF;
+  --md-em: #4B4670;
+  --md-strong: #0A0C12;
+  --md-quote-bg: #F5F3FF;
+  --code-inline-bg: #EEF1F8;
+  --code-inline-text: #0369A1;
+  --code-block-bg: #F8F9FC;
+  --code-block-text: #1E293B;
+  --dropzone-bg: rgba(109, 40, 217, 0.04);
+  --dropzone-over-bg: rgba(2, 132, 199, 0.08);
+  --overlay-bg: rgba(15, 23, 42, 0.42);
+  --recovery-warn-bg: #FEF2F2;
+  --recovery-warn-border: rgba(220, 38, 38, 0.35);
+  --recovery-warn-text: #991B1B;
+  --recovery-key-bg: #F0F9FF;
+  --console-bg: #F8FAFC;
+  --console-text: #1E293B;
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --topbar-h: 54px;
+  --sidebar-w: 304px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --shadow-hard: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="obsidian"] {
   --bg-0: #09090D;
   --bg-1: #111118;
   --bg-2: #171722;
@@ -11,6 +98,8 @@
   --border: #2A2A3D;
   --border-strong: #3F3F5E;
   --accent-magenta: #FF2A85;
+  --accent-magenta-hover: #FF4094;
+  --accent-magenta-border: #FF55A0;
   --accent-violet: #8B5CF6;
   --accent-cyan: #00F0FF;
   --accent-grad: linear-gradient(135deg, #FF2A85 0%, #8B5CF6 52%, #00F0FF 100%);
@@ -20,13 +109,64 @@
   --danger: #FF3B5C;
   --success: #10B981;
   --warn: #F59E0B;
-  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  --topbar-h: 54px;
-  --sidebar-w: 304px;
-  --radius-sm: 3px;
-  --radius-md: 5px;
+  --root-glow-1: rgba(139, 92, 246, 0.09);
+  --root-glow-2: rgba(255, 42, 133, 0.08);
+  --sidebar-sub-bg: rgba(9, 9, 13, 0.35);
+  --roster-bar-bg: rgba(17, 17, 24, 0.85);
+  --btn-accent-bg: rgba(139, 92, 246, 0.18);
+  --btn-accent-hover: rgba(139, 92, 246, 0.3);
+  --btn-accent-text: #E5D9FF;
+  --btn-cyan-bg: rgba(0, 240, 255, 0.11);
+  --btn-cyan-border: rgba(0, 240, 255, 0.45);
+  --btn-cyan-hover: rgba(0, 240, 255, 0.2);
+  --btn-danger-bg: rgba(255, 59, 92, 0.14);
+  --btn-danger-border: rgba(255, 59, 92, 0.5);
+  --btn-danger-text: #FF8AA0;
+  --btn-danger-hover: rgba(255, 59, 92, 0.26);
+  --pill-magenta-bg: rgba(255, 42, 133, 0.12);
+  --pill-magenta-border: rgba(255, 42, 133, 0.35);
+  --pill-magenta-text: #FF7AB5;
+  --pill-violet-bg: rgba(139, 92, 246, 0.14);
+  --pill-violet-border: rgba(139, 92, 246, 0.38);
+  --pill-violet-text: #C4B5FD;
+  --pill-cyan-bg: rgba(0, 240, 255, 0.1);
+  --pill-cyan-border: rgba(0, 240, 255, 0.35);
+  --pill-green-bg: rgba(16, 185, 129, 0.12);
+  --pill-green-border: rgba(16, 185, 129, 0.35);
+  --pill-green-text: #6EE7B7;
+  --pill-warn-bg: rgba(245, 158, 11, 0.12);
+  --pill-warn-border: rgba(245, 158, 11, 0.38);
+  --pill-warn-text: #FCD34D;
+  --hydrate-bg: rgba(139, 92, 246, 0.14);
+  --hydrate-border: rgba(139, 92, 246, 0.35);
+  --hydrate-text: #D8C7FF;
+  --msg-user-bg: var(--bg-2);
+  --msg-sys-bg: rgba(139, 92, 246, 0.08);
+  --stream-border: rgba(0, 240, 255, 0.45);
+  --stream-ring: rgba(0, 240, 255, 0.18);
+  --reasoning-bg: rgba(139, 92, 246, 0.08);
+  --reasoning-border: rgba(139, 92, 246, 0.35);
+  --reasoning-summary: #C4B5FD;
+  --reasoning-divider: rgba(139, 92, 246, 0.22);
+  --reasoning-body-bg: rgba(9, 9, 13, 0.4);
+  --md-em: #C9C3E6;
+  --md-strong: #FFFFFF;
+  --md-quote-bg: rgba(139, 92, 246, 0.08);
+  --code-inline-bg: var(--bg-3);
+  --code-inline-text: #8CF5FF;
+  --code-block-bg: #07070B;
+  --code-block-text: #E2E8F0;
+  --dropzone-bg: rgba(139, 92, 246, 0.05);
+  --dropzone-over-bg: rgba(0, 240, 255, 0.1);
+  --overlay-bg: rgba(5, 5, 9, 0.78);
+  --recovery-warn-bg: rgba(255, 59, 92, 0.12);
+  --recovery-warn-border: rgba(255, 59, 92, 0.5);
+  --recovery-warn-text: #FFC0CC;
+  --recovery-key-bg: #07070B;
+  --console-bg: #06060A;
+  --console-text: #CBD5E1;
   --shadow-hard: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --shadow-card: none;
 }
 
 *, *::before, *::after {
@@ -94,8 +234,8 @@ a:hover {
   width: 100vw;
   overflow: hidden;
   background:
-    radial-gradient(circle at 12% 0%, rgba(139, 92, 246, 0.09), transparent 36%),
-    radial-gradient(circle at 88% 0%, rgba(255, 42, 133, 0.08), transparent 34%),
+    radial-gradient(circle at 12% 0%, var(--root-glow-1), transparent 36%),
+    radial-gradient(circle at 88% 0%, var(--root-glow-2), transparent 34%),
     var(--bg-0);
 }
 
@@ -144,8 +284,8 @@ a:hover {
   font-size: 10px;
   font-weight: 600;
   color: var(--accent-cyan);
-  background: rgba(0, 240, 255, 0.08);
-  border: 1px solid rgba(0, 240, 255, 0.25);
+  background: var(--pill-cyan-bg);
+  border: 1px solid var(--pill-cyan-border);
   padding: 1px 6px;
   border-radius: var(--radius-sm);
   letter-spacing: 0.04em;
@@ -288,26 +428,26 @@ a:hover {
 
 .vw-btn-primary {
   background: var(--accent-magenta);
-  border-color: #FF55A0;
+  border-color: var(--accent-magenta-border);
   color: #FFFFFF;
 }
 
 .vw-btn-accent {
-  background: rgba(139, 92, 246, 0.18);
+  background: var(--btn-accent-bg);
   border-color: var(--accent-violet);
-  color: #E5D9FF;
+  color: var(--btn-accent-text);
 }
 
 .vw-btn-cyan {
-  background: rgba(0, 240, 255, 0.11);
-  border-color: rgba(0, 240, 255, 0.45);
+  background: var(--btn-cyan-bg);
+  border-color: var(--btn-cyan-border);
   color: var(--accent-cyan);
 }
 
 .vw-btn-danger {
-  background: rgba(255, 59, 92, 0.14);
-  border-color: rgba(255, 59, 92, 0.5);
-  color: #FF8AA0;
+  background: var(--btn-danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
 }
 
 .vw-btn-ghost {
@@ -326,17 +466,17 @@ a:hover {
     border-color: var(--border-strong);
   }
   .vw-btn-primary:hover:not(:disabled) {
-    background: #FF4094;
-    border-color: #FF78B4;
+    background: var(--accent-magenta-hover);
+    border-color: var(--accent-magenta-border);
   }
   .vw-btn-accent:hover:not(:disabled) {
-    background: rgba(139, 92, 246, 0.3);
+    background: var(--btn-accent-hover);
   }
   .vw-btn-cyan:hover:not(:disabled) {
-    background: rgba(0, 240, 255, 0.2);
+    background: var(--btn-cyan-hover);
   }
   .vw-btn-danger:hover:not(:disabled) {
-    background: rgba(255, 59, 92, 0.26);
+    background: var(--btn-danger-hover);
     color: #FFFFFF;
   }
   .vw-btn-ghost:hover:not(:disabled) {
@@ -421,33 +561,33 @@ a:hover {
 }
 
 .vw-pill-magenta {
-  background: rgba(255, 42, 133, 0.12);
-  border-color: rgba(255, 42, 133, 0.35);
-  color: #FF7AB5;
+  background: var(--pill-magenta-bg);
+  border-color: var(--pill-magenta-border);
+  color: var(--pill-magenta-text);
 }
 
 .vw-pill-violet {
-  background: rgba(139, 92, 246, 0.14);
-  border-color: rgba(139, 92, 246, 0.38);
-  color: #C4B5FD;
+  background: var(--pill-violet-bg);
+  border-color: var(--pill-violet-border);
+  color: var(--pill-violet-text);
 }
 
 .vw-pill-cyan {
-  background: rgba(0, 240, 255, 0.1);
-  border-color: rgba(0, 240, 255, 0.35);
+  background: var(--pill-cyan-bg);
+  border-color: var(--pill-cyan-border);
   color: var(--accent-cyan);
 }
 
 .vw-pill-green {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #6EE7B7;
+  background: var(--pill-green-bg);
+  border-color: var(--pill-green-border);
+  color: var(--pill-green-text);
 }
 
 .vw-pill-warn {
-  background: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.38);
-  color: #FCD34D;
+  background: var(--pill-warn-bg);
+  border-color: var(--pill-warn-border);
+  color: var(--pill-warn-text);
 }
 
 .vw-card {
@@ -455,6 +595,7 @@ a:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 14px;
+  box-shadow: var(--shadow-card);
 }
 
 .vw-section-title {
@@ -576,7 +717,7 @@ a:hover {
 
 .vw-sidebar-chats {
   flex: 0.85;
-  background: rgba(9, 9, 13, 0.35);
+  background: var(--sidebar-sub-bg);
 }
 
 .vw-scroll-list {
@@ -770,9 +911,9 @@ a:hover {
   justify-content: center;
   gap: 8px;
   padding: 5px 12px;
-  background: rgba(139, 92, 246, 0.14);
-  border-bottom: 1px solid rgba(139, 92, 246, 0.35);
-  color: #D8C7FF;
+  background: var(--hydrate-bg);
+  border-bottom: 1px solid var(--hydrate-border);
+  color: var(--hydrate-text);
   font-family: var(--font-mono);
   font-size: 11px;
   flex-shrink: 0;
@@ -802,8 +943,9 @@ a:hover {
   padding: 13px 16px;
   background: var(--bg-1);
   border: 1px solid var(--border);
-  border-left: 2px solid var(--accent-magenta);
+  border-left: 3px solid var(--accent-magenta);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
   content-visibility: auto;
   contain-intrinsic-size: auto var(--mes-intrinsic-height, 140px);
   contain: layout style;
@@ -814,18 +956,18 @@ a:hover {
 }
 
 .vw-msg.is-user {
-  background: var(--bg-2);
+  background: var(--msg-user-bg);
   border-left-color: var(--accent-cyan);
 }
 
 .vw-msg.is-system {
-  background: rgba(139, 92, 246, 0.08);
+  background: var(--msg-sys-bg);
   border-left-color: var(--accent-violet);
 }
 
 .vw-msg.is-streaming {
-  border-color: rgba(0, 240, 255, 0.45);
-  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.18);
+  border-color: var(--stream-border);
+  box-shadow: 0 0 0 1px var(--stream-ring);
 }
 
 .vw-msg-avatar {
@@ -954,8 +1096,8 @@ a:hover {
 /* Reasoning Collapsible Block */
 .vw-reasoning {
   margin: 0 0 8px 0;
-  background: rgba(139, 92, 246, 0.08);
-  border: 1px solid rgba(139, 92, 246, 0.35);
+  background: var(--reasoning-bg);
+  border: 1px solid var(--reasoning-border);
   border-radius: var(--radius-sm);
   overflow: hidden;
 }
@@ -967,7 +1109,7 @@ a:hover {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
-  color: #C4B5FD;
+  color: var(--reasoning-summary);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -980,10 +1122,10 @@ a:hover {
 
 .vw-reasoning-body {
   padding: 8px 12px 10px;
-  border-top: 1px solid rgba(139, 92, 246, 0.22);
+  border-top: 1px solid var(--reasoning-divider);
   font-size: 12.5px;
   color: var(--text-1);
-  background: rgba(9, 9, 13, 0.4);
+  background: var(--reasoning-body-bg);
 }
 
 /* Safe Markdown Rendering */
@@ -1011,12 +1153,12 @@ a:hover {
 .vw-md h3 { font-size: 1.08em; }
 
 .vw-md em {
-  color: #C9C3E6;
+  color: var(--md-em);
   font-style: italic;
 }
 
 .vw-md strong {
-  color: #FFFFFF;
+  color: var(--md-strong);
   font-weight: 700;
 }
 
@@ -1029,7 +1171,7 @@ a:hover {
   margin: 0.6em 0;
   padding: 6px 12px;
   border-left: 3px solid var(--accent-violet);
-  background: rgba(139, 92, 246, 0.08);
+  background: var(--md-quote-bg);
   color: var(--text-1);
 }
 
@@ -1051,16 +1193,16 @@ a:hover {
 .vw-md code {
   font-family: var(--font-mono);
   font-size: 0.88em;
-  background: var(--bg-3);
+  background: var(--code-inline-bg);
   border: 1px solid var(--border);
   padding: 1px 5px;
   border-radius: 3px;
-  color: #8CF5FF;
+  color: var(--code-inline-text);
 }
 
 .vw-code-block {
   margin: 0.7em 0;
-  background: #07070B;
+  background: var(--code-block-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -1085,7 +1227,7 @@ a:hover {
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.5;
-  color: #E2E8F0;
+  color: var(--code-block-text);
 }
 
 .vw-code-pre code {
@@ -1216,7 +1358,7 @@ a:hover {
 /* Character Gallery & Dropzone */
 .vw-dropzone {
   border: 1px dashed var(--border-strong);
-  background: rgba(139, 92, 246, 0.05);
+  background: var(--dropzone-bg);
   border-radius: var(--radius-sm);
   padding: 12px;
   text-align: center;
@@ -1228,7 +1370,7 @@ a:hover {
 
 .vw-dropzone.is-dragover {
   border-color: var(--accent-cyan);
-  background: rgba(0, 240, 255, 0.1);
+  background: var(--dropzone-over-bg);
   color: var(--text-0);
 }
 
@@ -1295,7 +1437,7 @@ a:hover {
 
 .vw-scan-hit {
   background: var(--bg-0);
-  border: 1px solid rgba(0, 240, 255, 0.35);
+  border: 1px solid var(--pill-cyan-border);
   border-left: 3px solid var(--accent-cyan);
   border-radius: var(--radius-sm);
   padding: 9px 10px;
@@ -1352,7 +1494,7 @@ a:hover {
 .vw-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(5, 5, 9, 0.78);
+  background: var(--overlay-bg);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -1562,7 +1704,7 @@ a:hover {
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px 16px;
-  background: rgba(17, 17, 24, 0.85);
+  background: var(--roster-bar-bg);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -1730,12 +1872,12 @@ a:hover {
 }
 
 .vw-recovery-warn {
-  background: rgba(255, 59, 92, 0.12);
-  border: 1px solid rgba(255, 59, 92, 0.5);
+  background: var(--recovery-warn-bg);
+  border: 1px solid var(--recovery-warn-border);
   border-left: 3px solid var(--danger);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
-  color: #FFC0CC;
+  color: var(--recovery-warn-text);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -1743,7 +1885,7 @@ a:hover {
 .vw-recovery-key-box {
   margin: 0;
   padding: 14px;
-  background: #07070B;
+  background: var(--recovery-key-bg);
   border: 1px solid var(--accent-cyan);
   border-radius: var(--radius-sm);
   color: var(--accent-cyan);
@@ -1816,10 +1958,10 @@ a:hover {
   max-height: 540px;
   margin: 0;
   padding: 12px;
-  background: #06060A;
+  background: var(--console-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: #CBD5E1;
+  color: var(--console-text);
   font-size: 11.5px;
   line-height: 1.52;
   overflow: auto;
@@ -1894,7 +2036,7 @@ a:hover {
     left: 0;
     right: 0;
     bottom: 0;
-    background: rgba(5, 5, 9, 0.72);
+    background: var(--overlay-bg);
     z-index: 20;
   }
 
