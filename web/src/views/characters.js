@@ -13,6 +13,7 @@ import {
   showConfirm,
   openModal,
 } from '../state.js';
+import { t } from '../i18n.js';
 
 function unwrapArray(res, ...keys) {
   if (Array.isArray(res)) return res;
@@ -59,7 +60,7 @@ function normalizeCard(card) {
  */
 function blankCard() {
   return normalizeCard({
-    name: 'New Character',
+    name: t('New Character'),
     description: '',
     personality: '',
     scenario: '',
@@ -96,8 +97,8 @@ export function createCharactersView() {
   const dropzone = el(
     'div',
     { className: 'vw-dropzone', role: 'button', tabIndex: 0 },
-    el('div', { style: { 'font-weight': '700' }, textContent: 'Drop PNG / JSON Character Card' }),
-    el('div', { className: 'vw-field-hint', textContent: 'Supports SillyTavern V1 / V2 / V3 cards' }),
+    el('div', { style: { 'font-weight': '700' }, textContent: t('Drop PNG / JSON Character Card') }),
+    el('div', { className: 'vw-field-hint', textContent: t('Supports SillyTavern V1 / V2 / V3 cards') }),
   );
 
   dropzone.addEventListener('click', () => fileInput.click());
@@ -128,7 +129,7 @@ export function createCharactersView() {
   const searchInput = el('input', {
     type: 'search',
     className: 'vw-input',
-    placeholder: 'Search characters or tags…',
+    placeholder: t('Search characters or tags...'),
   });
   searchInput.addEventListener('input', () => {
     filterQuery = searchInput.value.trim().toLowerCase();
@@ -138,7 +139,7 @@ export function createCharactersView() {
   const newBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary vw-btn-sm',
-    textContent: '+ New Card',
+    textContent: `+ ${t('New Card')}`,
     onClick: () => {
       selectedAvatar = null;
       isNewDraft = true;
@@ -151,7 +152,7 @@ export function createCharactersView() {
   const galleryList = el('div', { className: 'vw-scroll-list' });
 
   leftPane.appendChild(
-    el('div', { className: 'vw-section-title' }, el('span', { textContent: 'Character Gallery' }), newBtn),
+    el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Character Gallery') }), newBtn),
   );
   leftPane.appendChild(fileInput);
   leftPane.appendChild(dropzone);
@@ -173,9 +174,9 @@ export function createCharactersView() {
       try {
         const res = await api.importCharacter(file);
         lastAvatar = res?.avatar || lastAvatar;
-        showToast(`Imported ${res?.name || file.name}`, 'success');
+        showToast(t('Imported ${name}', { name: res?.name || file.name }), 'success');
       } catch (err) {
-        showToast(`${file.name}: ${err.message || 'Import failed'}`, 'error');
+        showToast(`${file.name}: ${err.message || t('Import failed')}`, 'error');
       }
     }
     await refreshCharactersList(lastAvatar);
@@ -192,7 +193,7 @@ export function createCharactersView() {
         renderGallery();
       }
     } catch (err) {
-      showToast(err.message || 'Failed to refresh characters', 'error');
+      showToast(err.message || t('Failed to refresh characters'), 'error');
     }
   }
 
@@ -206,7 +207,7 @@ export function createCharactersView() {
       draft = normalizeCard(card);
       renderEditor();
     } catch (err) {
-      showToast(err.message || 'Failed to load character card', 'error');
+      showToast(err.message || t('Failed to load character card'), 'error');
     }
   }
 
@@ -219,7 +220,7 @@ export function createCharactersView() {
     });
 
     if (list.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No matching character cards.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No matching character cards.') }));
       galleryList.replaceChildren(frag);
       return;
     }
@@ -251,7 +252,7 @@ export function createCharactersView() {
           'div',
           { className: 'vw-char-meta' },
           el('span', { className: 'vw-char-name', textContent: ch.name || ch.avatar }),
-          el('span', { className: 'vw-char-sub', textContent: hasBook ? `◈ Lorebook · ${subText}` : subText }),
+          el('span', { className: 'vw-char-sub', textContent: hasBook ? `◈ ${t('Lorebook')} · ${subText}` : subText }),
         ),
       );
       frag.appendChild(btn);
@@ -286,8 +287,8 @@ export function createCharactersView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'Character Card Editor (V2 / V3)' }),
-          el('div', { textContent: 'Select a character card on the left, drop a PNG/JSON card, or create a new one.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('Character Card Editor (V2 / V3)') }),
+          el('div', { textContent: t('Select a character card on the left, drop a PNG/JSON card, or create a new one.') }),
         ),
       );
       return;
@@ -300,7 +301,7 @@ export function createCharactersView() {
       ? el('button', {
           type: 'button',
           className: 'vw-btn vw-btn-cyan',
-          textContent: 'Open Chat',
+          textContent: t('Open Chat'),
           onClick: () => {
             store.activeCharacterAvatar = draft.avatar;
             store.view = 'chat';
@@ -315,7 +316,7 @@ export function createCharactersView() {
           className: 'vw-btn',
           href: api.getCharacterExportUrl(draft.avatar),
           download: draft.avatar.endsWith('.png') ? draft.avatar : `${draft.name || 'character'}.png`,
-          textContent: 'Export PNG',
+          textContent: t('Export PNG'),
         })
       : null;
 
@@ -323,7 +324,7 @@ export function createCharactersView() {
       ? el('button', {
           type: 'button',
           className: 'vw-btn vw-btn-danger',
-          textContent: 'Delete',
+          textContent: t('Delete'),
           onClick: () => handleDeleteCard(),
         })
       : null;
@@ -331,7 +332,7 @@ export function createCharactersView() {
     const saveBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-primary',
-      textContent: isNewDraft ? 'Create Character' : 'Save Card',
+      textContent: isNewDraft ? t('Create Character') : t('Save Card'),
       onClick: () => handleSaveCard(),
     });
 
@@ -339,7 +340,11 @@ export function createCharactersView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: isNewDraft ? 'New Character Card' : `Editing: ${draft.name || draft.avatar}` }),
+        el('span', {
+          textContent: isNewDraft
+            ? t('New Character Card')
+            : t('Editing: ${name}', { name: draft.name || draft.avatar }),
+        }),
         el('div', { className: 'vw-row-wrap' }, openChatBtn, exportBtn, deleteBtn, saveBtn),
       ),
     );
@@ -347,7 +352,7 @@ export function createCharactersView() {
     // Hero Section: Portrait + Identity + Tags + Embedded Lorebook Badge
     const portrait = el('img', {
       className: 'vw-char-portrait',
-      alt: draft.name || 'Character portrait',
+      alt: draft.name || t('Character portrait'),
       src: !isNewDraft && draft.avatar ? api.getCharacterAvatarUrl(draft.avatar) : '/assets/logo.svg',
     });
     portrait.addEventListener('error', () => {
@@ -358,7 +363,7 @@ export function createCharactersView() {
       type: 'text',
       className: 'vw-input',
       value: draft.name,
-      placeholder: 'Character display name',
+      placeholder: t('Character display name'),
     });
     nameInput.addEventListener('input', () => {
       draft.name = nameInput.value;
@@ -368,12 +373,12 @@ export function createCharactersView() {
       type: 'text',
       className: 'vw-input',
       value: draft.tags.join(', '),
-      placeholder: 'fantasy, cyberpunk, assistant (comma-separated)',
+      placeholder: t('fantasy, cyberpunk, assistant (comma-separated)'),
     });
     tagsInput.addEventListener('input', () => {
       draft.tags = tagsInput.value
         .split(',')
-        .map((t) => t.trim())
+        .map((tag) => tag.trim())
         .filter(Boolean);
     });
 
@@ -381,7 +386,7 @@ export function createCharactersView() {
       type: 'text',
       className: 'vw-input',
       value: draft.creator,
-      placeholder: 'Creator handle (optional)',
+      placeholder: t('Creator handle (optional)'),
     });
     creatorInput.addEventListener('input', () => {
       draft.creator = creatorInput.value;
@@ -409,7 +414,7 @@ export function createCharactersView() {
       const bookBadge = el('button', {
         type: 'button',
         className: 'vw-pill vw-pill-cyan',
-        textContent: `◈ Embedded character_book (${entries} entries)`,
+        textContent: `◈ ${t('Embedded character_book (${count} entries)', { count: entries })}`,
         onClick: () => openEmbeddedBookModal(draft.character_book),
       });
       badgesRow.appendChild(bookBadge);
@@ -419,13 +424,13 @@ export function createCharactersView() {
       'div',
       { className: 'vw-field', style: { flex: '1', 'min-width': '240px' } },
       badgesRow,
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Name' }), nameInput),
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Tags' }), tagsInput),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Name') }), nameInput),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Tags') }), tagsInput),
       el(
         'div',
         { className: 'vw-grid-2' },
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Creator' }), creatorInput),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Card Version' }), versionInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Creator') }), creatorInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Card Version') }), versionInput),
       ),
     );
 
@@ -435,24 +440,24 @@ export function createCharactersView() {
     const coreCard = el(
       'div',
       { className: 'vw-card vw-field' },
-      el('div', { className: 'vw-section-title', textContent: 'Persona & Roleplay Definition' }),
-      makeTextareaField('Description', 'Supports {{char}} and {{user}} macros', draft.description, 6, (v) => {
+      el('div', { className: 'vw-section-title', textContent: t('Persona & Roleplay Definition') }),
+      makeTextareaField(t('Description'), t('Supports {{char}} and {{user}} macros'), draft.description, 6, (v) => {
         draft.description = v;
       }),
       el(
         'div',
         { className: 'vw-grid-2' },
-        makeTextareaField('Personality', 'Core traits & temperament', draft.personality, 4, (v) => {
+        makeTextareaField(t('Personality'), t('Core traits & temperament'), draft.personality, 4, (v) => {
           draft.personality = v;
         }),
-        makeTextareaField('Scenario', 'Current setting & context', draft.scenario, 4, (v) => {
+        makeTextareaField(t('Scenario'), t('Current setting & context'), draft.scenario, 4, (v) => {
           draft.scenario = v;
         }),
       ),
-      makeTextareaField('First Message (Greeting #1)', 'Sent automatically when starting a new chat', draft.first_mes, 5, (v) => {
+      makeTextareaField(t('First Message (Greeting #1)'), t('Sent automatically when starting a new chat'), draft.first_mes, 5, (v) => {
         draft.first_mes = v;
       }),
-      makeTextareaField('Example Dialogue (mes_example)', 'Use <START> blocks for style anchoring', draft.mes_example, 5, (v) => {
+      makeTextareaField(t('Example Dialogue (mes_example)'), t('Use <START> blocks for style anchoring'), draft.mes_example, 5, (v) => {
         draft.mes_example = v;
       }),
     );
@@ -463,7 +468,7 @@ export function createCharactersView() {
     const renderAltGreetings = () => {
       const altFrag = document.createDocumentFragment();
       if (draft.alternate_greetings.length === 0) {
-        altFrag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No alternate greetings configured.' }));
+        altFrag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No alternate greetings configured.') }));
       }
       draft.alternate_greetings.forEach((greeting, idx) => {
         const ta = el('textarea', {
@@ -481,11 +486,11 @@ export function createCharactersView() {
             el(
               'div',
               { className: 'vw-field-label' },
-              el('span', { textContent: `Alternate Greeting #${idx + 1}` }),
+              el('span', { textContent: t('Alternate Greeting #${index}', { index: idx + 1 }) }),
               el('button', {
                 type: 'button',
                 className: 'vw-btn vw-btn-xs vw-btn-danger',
-                textContent: 'Remove',
+                textContent: t('Remove'),
                 onClick: () => {
                   draft.alternate_greetings.splice(idx, 1);
                   renderAltGreetings();
@@ -507,11 +512,11 @@ export function createCharactersView() {
         el(
           'div',
           { className: 'vw-section-title' },
-          el('span', { textContent: 'Alternate Greetings' }),
+          el('span', { textContent: t('Alternate Greetings') }),
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-xs vw-btn-cyan',
-            textContent: '+ Add Greeting',
+            textContent: `+ ${t('Add Greeting')}`,
             onClick: () => {
               draft.alternate_greetings.push('');
               renderAltGreetings();
@@ -526,14 +531,14 @@ export function createCharactersView() {
     const advCard = el(
       'div',
       { className: 'vw-card vw-field' },
-      el('div', { className: 'vw-section-title', textContent: 'V2 / V3 Prompt Overrides & Creator Notes' }),
-      makeTextareaField('System Prompt Override', 'Overrides Main Prompt when non-empty', draft.system_prompt, 4, (v) => {
+      el('div', { className: 'vw-section-title', textContent: t('V2 / V3 Prompt Overrides & Creator Notes') }),
+      makeTextareaField(t('System Prompt Override'), t('Overrides Main Prompt when non-empty'), draft.system_prompt, 4, (v) => {
         draft.system_prompt = v;
       }),
-      makeTextareaField('Post-History Instructions', 'Injected after chat history (jailbreak slot)', draft.post_history_instructions, 3, (v) => {
+      makeTextareaField(t('Post-History Instructions'), t('Injected after chat history (jailbreak slot)'), draft.post_history_instructions, 3, (v) => {
         draft.post_history_instructions = v;
       }),
-      makeTextareaField('Creator Notes', 'Metadata only (not sent to LLM)', draft.creator_notes, 3, (v) => {
+      makeTextareaField(t('Creator Notes'), t('Metadata only (not sent to LLM)'), draft.creator_notes, 3, (v) => {
         draft.creator_notes = v;
       }),
     );
@@ -548,7 +553,10 @@ export function createCharactersView() {
     body.appendChild(
       el('div', {
         className: 'vw-field-hint',
-        textContent: `Book "${book.name || 'Embedded Lorebook'}" — ${entries.length} entries`,
+        textContent: t('Book "${name}" — ${count} entries', {
+          name: book.name || t('Embedded Lorebook'),
+          count: entries.length,
+        }),
       }),
     );
     for (const entry of entries.slice(0, 50)) {
@@ -560,16 +568,19 @@ export function createCharactersView() {
           el(
             'div',
             { className: 'vw-row-wrap' },
-            el('span', { className: 'vw-pill vw-pill-cyan', textContent: entry.comment || entry.name || 'Entry' }),
-            el('span', { className: 'vw-field-hint', textContent: `Keys: ${keys.join(', ') || '(constant)'}` }),
+            el('span', { className: 'vw-pill vw-pill-cyan', textContent: entry.comment || entry.name || t('Entry') }),
+            el('span', {
+              className: 'vw-field-hint',
+              textContent: t('Keys: ${keys}', { keys: keys.join(', ') || t('(constant)') }),
+            }),
           ),
           el('pre', { className: 'vw-inspector-pre', textContent: String(entry.content || '') }),
         ),
       );
     }
-    const closeBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-primary', textContent: 'Close' });
+    const closeBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-primary', textContent: t('Close') });
     const modal = openModal({
-      title: 'Embedded Character Lorebook',
+      title: t('Embedded Character Lorebook'),
       body,
       footer: [closeBtn],
       large: true,
@@ -580,7 +591,7 @@ export function createCharactersView() {
   async function handleSaveCard() {
     if (!draft) return;
     if (!draft.name.trim()) {
-      showToast('Character name is required', 'warn');
+      showToast(t('Character name is required'), 'warn');
       return;
     }
 
@@ -608,26 +619,28 @@ export function createCharactersView() {
     try {
       const saved = await api.saveCharacter(payload);
       const nextAvatar = saved?.avatar || draft.avatar;
-      showToast(`Saved "${draft.name}"`, 'success');
+      showToast(t('Saved "${name}"', { name: draft.name }), 'success');
       await refreshCharactersList(nextAvatar);
     } catch (err) {
-      showToast(err.message || 'Failed to save character card', 'error');
+      showToast(err.message || t('Failed to save character card'), 'error');
     }
   }
 
   async function handleDeleteCard() {
     if (!draft || !draft.avatar) return;
     const ok = await showConfirm({
-      title: 'Delete Character',
-      message: `Delete "${draft.name || draft.avatar}"? Saved chats will be preserved unless also deleted.`,
-      confirmText: 'Delete Character',
+      title: t('Delete Character'),
+      message: t('Delete "${name}"? Saved chats will be preserved unless also deleted.', {
+        name: draft.name || draft.avatar,
+      }),
+      confirmText: t('Delete Character'),
       danger: true,
     });
     if (!ok) return;
 
     try {
       await api.deleteCharacter(draft.avatar, false);
-      showToast(`Deleted "${draft.name || draft.avatar}"`, 'info');
+      showToast(t('Deleted "${name}"', { name: draft.name || draft.avatar }), 'info');
       if (store.activeCharacterAvatar === draft.avatar) {
         store.activeCharacterAvatar = null;
         store.activeCharacter = null;
@@ -637,7 +650,7 @@ export function createCharactersView() {
       await refreshCharactersList(null);
       renderEditor();
     } catch (err) {
-      showToast(err.message || 'Delete failed', 'error');
+      showToast(err.message || t('Delete failed'), 'error');
     }
   }
 

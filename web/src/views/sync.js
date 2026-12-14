@@ -14,12 +14,15 @@ import {
   showConfirm,
   openModal,
 } from '../state.js';
+import { t } from '../i18n.js';
 
-const SYNC_PROVIDERS = [
-  { id: 'gdrive', label: 'Google Drive appDataFolder' },
-  { id: 'gcs', label: 'Google Cloud Storage (GCS)' },
-  { id: 'local', label: 'Local Encrypted Mirror' },
-];
+function getSyncProviders() {
+  return [
+    { id: 'gdrive', label: t('Google Drive appDataFolder') },
+    { id: 'gcs', label: t('Google Cloud Storage (GCS)') },
+    { id: 'local', label: t('Local Encrypted Mirror') },
+  ];
+}
 
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -29,9 +32,9 @@ function formatBytes(bytes) {
 }
 
 function formatDateTime(raw) {
-  if (!raw) return 'Never';
+  if (!raw) return t('Never');
   const ts = Date.parse(raw);
-  if (Number.isNaN(ts) || ts <= 0) return 'Never';
+  if (Number.isNaN(ts) || ts <= 0) return t('Never');
   return new Date(ts).toLocaleString();
 }
 
@@ -96,7 +99,7 @@ export function createSyncView() {
         }
         emitState('sync');
       } else if (statusRes.status === 'rejected' && !silent) {
-        showToast(statusRes.reason?.message || 'Failed to load sync status', 'error');
+        showToast(statusRes.reason?.message || t('Failed to load sync status'), 'error');
       }
 
       if (auditRes.status === 'fulfilled' && auditRes.value) {
@@ -106,9 +109,9 @@ export function createSyncView() {
       }
 
       renderAll();
-      if (!silent) showToast('Refreshed vault status & cryptographic audit', 'success');
+      if (!silent) showToast(t('Refreshed vault status & cryptographic audit'), 'success');
     } catch (err) {
-      if (!silent) showToast(err.message || 'Refresh failed', 'error');
+      if (!silent) showToast(err.message || t('Refresh failed'), 'error');
     }
   }
 
@@ -117,9 +120,9 @@ export function createSyncView() {
       const res = await api.auditSyncSecurity();
       auditReport = res?.audit && typeof res.audit === 'object' ? res.audit : res;
       renderAuditCard();
-      showToast('Cryptographic security audit completed', 'success');
+      showToast(t('Cryptographic security audit completed'), 'success');
     } catch (err) {
-      showToast(err.message || 'Security audit failed', 'error');
+      showToast(err.message || t('Security audit failed'), 'error');
     }
   }
 
@@ -135,14 +138,14 @@ export function createSyncView() {
     const copyBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-cyan',
-      textContent: 'Copy Recovery Key',
+      textContent: t('Copy Recovery Key'),
       onClick: async () => {
         try {
           await navigator.clipboard.writeText(String(recoveryKey || ''));
-          copyBtn.textContent = 'Copied to Clipboard';
-          showToast('Recovery Key copied — save it offline now', 'success');
+          copyBtn.textContent = t('Copied to Clipboard');
+          showToast(t('Recovery Key copied — save it offline now'), 'success');
         } catch {
-          showToast('Clipboard copy failed — select and copy manually', 'warn');
+          showToast(t('Clipboard copy failed — select and copy manually'), 'warn');
         }
       },
     });
@@ -151,7 +154,7 @@ export function createSyncView() {
     const doneBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-primary',
-      textContent: 'I Saved It Offline — Close',
+      textContent: t('I Saved It Offline — Close'),
       disabled: true,
     });
 
@@ -164,7 +167,7 @@ export function createSyncView() {
       { className: 'vw-field' },
       el('div', {
         className: 'vw-recovery-warn',
-        textContent: 'CRITICAL: This dual-factor Recovery Key (vwk1-...) is displayed ONCE and is NEVER stored on disk, on Google Cloud, or in browser storage. Without BOTH your passphrase and this key, your encrypted vault cannot be decrypted.',
+        textContent: t('CRITICAL: This dual-factor Recovery Key (vwk1-...) is displayed ONCE and is NEVER stored on disk, on Google Cloud, or in browser storage. Without BOTH your passphrase and this key, your encrypted vault cannot be decrypted.'),
       }),
       keyDisplay,
       el('div', { className: 'vw-row-wrap' }, copyBtn),
@@ -172,12 +175,12 @@ export function createSyncView() {
         'label',
         { className: 'vw-toggle' },
         ackCheckbox,
-        'I have securely recorded this Recovery Key in an offline password manager or paper backup.',
+        t('I have securely recorded this Recovery Key in an offline password manager or paper backup.'),
       ),
     );
 
     const modal = openModal({
-      title: 'One-Time Vault Recovery Key',
+      title: t('One-Time Vault Recovery Key'),
       body,
       footer: [doneBtn],
       large: true,
@@ -195,39 +198,39 @@ export function createSyncView() {
     const refreshBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-cyan',
-      textContent: '↻ Refresh Status & Audit',
+      textContent: `↻ ${t('Refresh Status & Audit')}`,
       disabled: busy,
       onClick: () => refreshAll(false),
     });
 
     headerBar.replaceChildren(
-      el('span', { textContent: 'Google Cloud Zero-Knowledge Encrypted Sync' }),
+      el('span', { textContent: t('Google Cloud Zero-Knowledge Encrypted Sync') }),
       refreshBtn,
     );
 
     const isConfigured = Boolean(status?.configured);
     const isUnlocked = Boolean(status?.unlocked);
-    const provider = status?.provider || 'unconfigured';
+    const provider = status?.provider || t('unconfigured');
 
     const lockPill = isUnlocked
-      ? el('span', { className: 'vw-pill vw-pill-green', textContent: 'UNLOCKED (RAM ONLY)' })
+      ? el('span', { className: 'vw-pill vw-pill-green', textContent: t('UNLOCKED (RAM ONLY)') })
       : (isConfigured
-          ? el('span', { className: 'vw-pill vw-pill-warn', textContent: 'LOCKED (ZEROIZED)' })
-          : el('span', { className: 'vw-pill', textContent: 'UNCONFIGURED' }));
+          ? el('span', { className: 'vw-pill vw-pill-warn', textContent: t('LOCKED (ZEROIZED)') })
+          : el('span', { className: 'vw-pill', textContent: t('UNCONFIGURED') }));
 
     const remotePill = status?.remote_healthy
-      ? el('span', { className: 'vw-pill vw-pill-green', textContent: 'REMOTE HEALTHY' })
-      : el('span', { className: 'vw-pill vw-pill-warn', textContent: isConfigured ? 'REMOTE UNVERIFIED' : 'NO REMOTE' });
+      ? el('span', { className: 'vw-pill vw-pill-green', textContent: t('REMOTE HEALTHY') })
+      : el('span', { className: 'vw-pill vw-pill-warn', textContent: isConfigured ? t('REMOTE UNVERIFIED') : t('NO REMOTE') });
 
     const metrics = el(
       'div',
       { className: 'vw-sync-stat-strip' },
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Provider' }), el('span', { className: 'vw-mono', textContent: provider })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Vault ID' }), el('span', { className: 'vw-mono', textContent: status?.vault_id || '—' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Ratchet Epoch' }), el('span', { className: 'vw-mono', textContent: status?.current_epoch ? `Epoch #${status.current_epoch}` : '—' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Anti-Rollback Seq' }), el('span', { className: 'vw-mono', textContent: String(status?.sequence ?? 0) })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Last Sync' }), el('span', { className: 'vw-mono', textContent: formatDateTime(status?.last_sync_at) })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Ed25519 Pin' }), el('span', { className: 'vw-mono', textContent: status?.pinned_sign_key_fingerprint || 'Not pinned yet' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Provider') }), el('span', { className: 'vw-mono', textContent: provider })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Vault ID') }), el('span', { className: 'vw-mono', textContent: status?.vault_id || '—' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Ratchet Epoch') }), el('span', { className: 'vw-mono', textContent: status?.current_epoch ? t('Epoch #${epoch}', { epoch: status.current_epoch }) : '—' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Anti-Rollback Seq') }), el('span', { className: 'vw-mono', textContent: String(status?.sequence ?? 0) })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Last Sync') }), el('span', { className: 'vw-mono', textContent: formatDateTime(status?.last_sync_at) })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Ed25519 Pin') }), el('span', { className: 'vw-mono', textContent: status?.pinned_sign_key_fingerprint || t('Not pinned yet') })),
     );
 
     statusCard.replaceChildren(
@@ -244,7 +247,7 @@ export function createSyncView() {
         ),
         el('span', {
           className: 'vw-field-hint',
-          textContent: 'Zero-knowledge: passphrases & recovery keys never touch browser storage or remote servers.',
+          textContent: t('Zero-knowledge: passphrases & recovery keys never touch browser storage or remote servers.'),
         }),
       ),
       metrics,
@@ -263,12 +266,12 @@ export function createSyncView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: 'Vault Session (RAM-Only Keys)' }),
+        el('span', { textContent: t('Vault Session (RAM-Only Keys)') }),
         isUnlocked
           ? el('button', {
               type: 'button',
               className: 'vw-btn vw-btn-sm vw-btn-danger',
-              textContent: 'Lock & Zeroize RAM',
+              textContent: t('Lock & Zeroize RAM'),
               disabled: busy,
               onClick: async () => {
                 busy = true;
@@ -277,16 +280,16 @@ export function createSyncView() {
                   const res = await api.lockSyncVault();
                   status = unwrapStatus(res) || { ...(status || {}), unlocked: false };
                   store.syncStatus = status;
-                  showToast('Vault locked and session keys zeroized from RAM', 'info');
+                  showToast(t('Vault locked and session keys zeroized from RAM'), 'info');
                 } catch (err) {
-                  showToast(err.message || 'Lock failed', 'error');
+                  showToast(err.message || t('Lock failed'), 'error');
                 } finally {
                   busy = false;
                   await refreshAll(true);
                 }
               },
             })
-          : el('span', { className: 'vw-pill vw-pill-warn', textContent: 'LOCKED' }),
+          : el('span', { className: 'vw-pill vw-pill-warn', textContent: t('LOCKED') }),
       ),
     );
 
@@ -294,7 +297,7 @@ export function createSyncView() {
       frag.appendChild(
         el('div', {
           className: 'vw-field-hint',
-          textContent: 'Vault is unlocked in server memory. Derived Argon2id root key, ML-KEM-768/X25519 keys, and epoch chain keys will be wiped immediately when you click Lock.',
+          textContent: t('Vault is unlocked in server memory. Derived Argon2id root key, ML-KEM-768/X25519 keys, and epoch chain keys will be wiped immediately when you click Lock.'),
         }),
       );
     } else {
@@ -304,26 +307,26 @@ export function createSyncView() {
         className: 'vw-input vw-mono',
         autocomplete: 'off',
         spellcheck: false,
-        placeholder: 'Master vault passphrase',
+        placeholder: t('Master vault passphrase'),
       });
       const unlockRecKeyIn = el('input', {
         type: 'password',
         className: 'vw-input vw-mono',
         autocomplete: 'off',
         spellcheck: false,
-        placeholder: 'vwk1-… (one-time recovery secret key)',
+        placeholder: t('vwk1-... (one-time recovery secret key)'),
       });
 
       const unlockBtn = el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-primary',
-        textContent: 'Unlock Vault',
+        textContent: t('Unlock Vault'),
         disabled: busy || !isConfigured,
         onClick: async () => {
           const pass = unlockPassIn.value;
           const recKey = unlockRecKeyIn.value.trim();
           if (!pass || !recKey) {
-            showToast('Enter both passphrase and recovery key (vwk1-...)', 'warn');
+            showToast(t('Enter both passphrase and recovery key (vwk1-...)'), 'warn');
             return;
           }
           busy = true;
@@ -334,9 +337,9 @@ export function createSyncView() {
             unlockRecKeyIn.value = '';
             status = unwrapStatus(res);
             store.syncStatus = status;
-            showToast('Vault unlocked and Ed25519 header verified', 'success');
+            showToast(t('Vault unlocked and Ed25519 header verified'), 'success');
           } catch (err) {
-            showToast(err.message || 'Vault unlock failed', 'error', 5000);
+            showToast(err.message || t('Vault unlock failed'), 'error', 5000);
           } finally {
             busy = false;
             await refreshAll(true);
@@ -348,14 +351,14 @@ export function createSyncView() {
         el(
           'div',
           { className: 'vw-field' },
-          el('div', { className: 'vw-field-label', textContent: 'Unlock Existing Vault' }),
+          el('div', { className: 'vw-field-label', textContent: t('Unlock Existing Vault') }),
           el(
             'div',
             { className: 'vw-grid-2' },
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Passphrase' }), unlockPassIn),
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Recovery Key' }), unlockRecKeyIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Passphrase') }), unlockPassIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Recovery Key') }), unlockRecKeyIn),
           ),
-          el('div', { className: 'vw-row-wrap' }, unlockBtn, !isConfigured ? el('span', { className: 'vw-field-hint', textContent: 'Configure a cloud provider below first.' }) : null),
+          el('div', { className: 'vw-row-wrap' }, unlockBtn, !isConfigured ? el('span', { className: 'vw-field-hint', textContent: t('Configure a cloud provider below first.') }) : null),
         ),
       );
     }
@@ -366,36 +369,36 @@ export function createSyncView() {
       className: 'vw-input vw-mono',
       autocomplete: 'off',
       spellcheck: false,
-      placeholder: 'New vault passphrase (min 12 chars recommended)',
+      placeholder: t('New vault passphrase (min 12 chars recommended)'),
     });
     const initConfirmIn = el('input', {
       type: 'password',
       className: 'vw-input vw-mono',
       autocomplete: 'off',
       spellcheck: false,
-      placeholder: 'Repeat passphrase',
+      placeholder: t('Repeat passphrase'),
     });
 
     const initBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-cyan',
-      textContent: 'Init Vault & Generate Recovery Key',
+      textContent: t('Init Vault & Generate Recovery Key'),
       disabled: busy || !isConfigured,
       onClick: async () => {
         const p1 = initPassIn.value;
         const p2 = initConfirmIn.value;
         if (!p1) {
-          showToast('Enter a strong passphrase to initialize the vault', 'warn');
+          showToast(t('Enter a strong passphrase to initialize the vault'), 'warn');
           return;
         }
         if (p1 !== p2) {
-          showToast('Passphrase confirmation does not match', 'warn');
+          showToast(t('Passphrase confirmation does not match'), 'warn');
           return;
         }
         const ok = await showConfirm({
-          title: 'Initialize Zero-Knowledge Vault',
-          message: 'Initialize a brand-new encrypted vault on the configured remote? This generates a fresh Ed25519 + X25519 + ML-KEM-768 keyring and displays a one-time Recovery Key.',
-          confirmText: 'Initialize Vault',
+          title: t('Initialize Zero-Knowledge Vault'),
+          message: t('Initialize a brand-new encrypted vault on the configured remote? This generates a fresh Ed25519 + X25519 + ML-KEM-768 keyring and displays a one-time Recovery Key.'),
+          confirmText: t('Initialize Vault'),
         });
         if (!ok) return;
 
@@ -413,10 +416,10 @@ export function createSyncView() {
           if (recKey) {
             openRecoveryKeyModal(recKey);
           } else {
-            showToast('Vault initialized', 'success');
+            showToast(t('Vault initialized'), 'success');
           }
         } catch (err) {
-          showToast(err.message || 'Vault initialization failed', 'error', 5000);
+          showToast(err.message || t('Vault initialization failed'), 'error', 5000);
         } finally {
           busy = false;
           await refreshAll(true);
@@ -429,12 +432,12 @@ export function createSyncView() {
       el(
         'div',
         { className: 'vw-field' },
-        el('div', { className: 'vw-field-label', textContent: 'Initialize Brand-New Encrypted Vault' }),
+        el('div', { className: 'vw-field-label', textContent: t('Initialize Brand-New Encrypted Vault') }),
         el(
           'div',
           { className: 'vw-grid-2' },
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'New Passphrase' }), initPassIn),
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Confirm Passphrase' }), initConfirmIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('New Passphrase') }), initPassIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Confirm Passphrase') }), initConfirmIn),
         ),
         el('div', { className: 'vw-row-wrap' }, initBtn),
       ),
@@ -456,9 +459,16 @@ export function createSyncView() {
         const res = await api.runSyncAction(action);
         lastStats = res?.stats && typeof res.stats === 'object' ? res.stats : res;
         lastActionLabel = label;
-        showToast(`${label} completed (${lastStats?.uploaded ?? 0} up, ${lastStats?.downloaded ?? 0} down)`, 'success');
+        showToast(
+          t('${action} completed (${uploaded} up, ${downloaded} down)', {
+            action: label,
+            uploaded: lastStats?.uploaded ?? 0,
+            downloaded: lastStats?.downloaded ?? 0,
+          }),
+          'success',
+        );
       } catch (err) {
-        showToast(err.message || `${label} failed`, 'error', 5000);
+        showToast(err.message || t('${action} failed', { action: label }), 'error', 5000);
       } finally {
         busy = false;
         await refreshAll(true);
@@ -468,36 +478,36 @@ export function createSyncView() {
     const syncBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-primary',
-      textContent: '⇅ Sync (3-Way Merge)',
+      textContent: `⇅ ${t('Sync (3-Way Merge)')}`,
       disabled: !canRun,
-      onClick: () => executeAction('sync', '3-Way Encrypted Sync'),
+      onClick: () => executeAction('sync', t('3-Way Encrypted Sync')),
     });
 
     const pushBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-cyan',
-      textContent: '↑ Push Local → Cloud',
+      textContent: `↑ ${t('Push Local → Cloud')}`,
       disabled: !canRun,
-      onClick: () => executeAction('push', 'Encrypted Push'),
+      onClick: () => executeAction('push', t('Encrypted Push')),
     });
 
     const pullBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-accent',
-      textContent: '↓ Pull Cloud → Local',
+      textContent: `↓ ${t('Pull Cloud → Local')}`,
       disabled: !canRun,
-      onClick: () => executeAction('pull', 'Encrypted Pull'),
+      onClick: () => executeAction('pull', t('Encrypted Pull')),
     });
 
     const frag = document.createDocumentFragment();
-    frag.appendChild(el('div', { className: 'vw-section-title', textContent: 'Encrypted Synchronization Actions' }));
+    frag.appendChild(el('div', { className: 'vw-section-title', textContent: t('Encrypted Synchronization Actions') }));
     frag.appendChild(el('div', { className: 'vw-row-wrap' }, syncBtn, pushBtn, pullBtn));
 
     if (!status?.unlocked) {
       frag.appendChild(
         el('div', {
           className: 'vw-field-hint',
-          textContent: 'Unlock the vault above to run Push, Pull, or 3-Way Sync.',
+          textContent: t('Unlock the vault above to run Push, Pull, or 3-Way Sync.'),
         }),
       );
     }
@@ -508,19 +518,19 @@ export function createSyncView() {
         el(
           'div',
           { className: 'vw-sync-last-stats' },
-          el('div', { className: 'vw-field-label', textContent: `Last Operation: ${lastActionLabel}` }),
+          el('div', { className: 'vw-field-label', textContent: t('Last Operation: ${label}', { label: lastActionLabel }) }),
           el(
             'div',
             { className: 'vw-row-wrap' },
-            el('span', { className: 'vw-pill vw-pill-cyan', textContent: `Uploaded: ${lastStats.uploaded ?? 0} (${formatBytes(lastStats.bytes_uploaded)})` }),
-            el('span', { className: 'vw-pill vw-pill-violet', textContent: `Downloaded: ${lastStats.downloaded ?? 0} (${formatBytes(lastStats.bytes_downloaded)})` }),
-            el('span', { className: 'vw-pill', textContent: `Deleted: ${lastStats.deleted ?? 0}` }),
-            el('span', { className: 'vw-pill', textContent: `Skipped: ${lastStats.skipped ?? 0}` }),
-            el('span', { className: 'vw-pill vw-pill-green', textContent: `Epoch #${lastStats.epoch_id ?? status?.current_epoch ?? 0} · Seq ${lastStats.sequence ?? status?.sequence ?? 0}` }),
+            el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('Uploaded: ${count} (${size})', { count: lastStats.uploaded ?? 0, size: formatBytes(lastStats.bytes_uploaded) }) }),
+            el('span', { className: 'vw-pill vw-pill-violet', textContent: t('Downloaded: ${count} (${size})', { count: lastStats.downloaded ?? 0, size: formatBytes(lastStats.bytes_downloaded) }) }),
+            el('span', { className: 'vw-pill', textContent: t('Deleted: ${count}', { count: lastStats.deleted ?? 0 }) }),
+            el('span', { className: 'vw-pill', textContent: t('Skipped: ${count}', { count: lastStats.skipped ?? 0 }) }),
+            el('span', { className: 'vw-pill vw-pill-green', textContent: t('Epoch #${epoch} · Seq ${seq}', { epoch: lastStats.epoch_id ?? status?.current_epoch ?? 0, seq: lastStats.sequence ?? status?.sequence ?? 0 }) }),
             lastStats.duration_ms !== undefined ? el('span', { className: 'vw-field-hint', textContent: `${lastStats.duration_ms} ms` }) : null,
           ),
           conflicts.length > 0
-            ? el('div', { className: 'vw-field-hint', textContent: `Conflicts preserved as copies: ${conflicts.join(', ')}` })
+            ? el('div', { className: 'vw-field-hint', textContent: t('Conflicts preserved as copies: ${list}', { list: conflicts.join(', ') }) })
             : null,
         ),
       );
@@ -539,16 +549,16 @@ export function createSyncView() {
     const rotateBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-accent',
-      textContent: 'Rotate Epoch (Forward-Secrecy Heal)',
+      textContent: t('Rotate Epoch (Forward-Secrecy Heal)'),
       disabled: !canRotate,
       onClick: async () => {
         const purge = purgeToggle.checked;
         const ok = await showConfirm({
-          title: 'Rotate Cryptographic Epoch',
+          title: t('Rotate Cryptographic Epoch'),
           message: purge
-            ? 'Advance the one-way HKDF ratchet + ML-KEM-768/X25519 Hybrid PQ heal, re-encrypt ALL remote blobs under the new epoch, and PERMANENTLY PURGE prior epoch keys?'
-            : 'Advance the one-way HKDF ratchet + ML-KEM-768/X25519 Hybrid PQ heal to seal future uploads under a fresh epoch?',
-          confirmText: purge ? 'Rotate & Purge Prior Keys' : 'Rotate Epoch',
+            ? t('Advance the one-way HKDF ratchet + ML-KEM-768/X25519 Hybrid PQ heal, re-encrypt ALL remote blobs under the new epoch, and PERMANENTLY PURGE prior epoch keys?')
+            : t('Advance the one-way HKDF ratchet + ML-KEM-768/X25519 Hybrid PQ heal to seal future uploads under a fresh epoch?'),
+          confirmText: purge ? t('Rotate & Purge Prior Keys') : t('Rotate Epoch'),
           danger: purge,
         });
         if (!ok) return;
@@ -559,9 +569,9 @@ export function createSyncView() {
           const res = await api.rotateSyncEpoch(purge);
           status = unwrapStatus(res) || status;
           store.syncStatus = status;
-          showToast(`Rotated to Epoch #${status?.current_epoch || '?'} (Hybrid PQ heal complete)`, 'success');
+          showToast(t('Rotated to Epoch #${epoch} (Hybrid PQ heal complete)', { epoch: status?.current_epoch || '?' }), 'success');
         } catch (err) {
-          showToast(err.message || 'Epoch rotation failed', 'error', 5000);
+          showToast(err.message || t('Epoch rotation failed'), 'error', 5000);
         } finally {
           busy = false;
           await refreshAll(true);
@@ -570,16 +580,16 @@ export function createSyncView() {
     });
 
     rotateCard.replaceChildren(
-      el('div', { className: 'vw-section-title', textContent: 'Post-Quantum Forward-Secrecy Ratchet' }),
+      el('div', { className: 'vw-section-title', textContent: t('Post-Quantum Forward-Secrecy Ratchet') }),
       el('div', {
         className: 'vw-field-hint',
-        textContent: 'Performs a fresh ML-KEM-768 + X25519 hybrid encapsulation heal mixed into the one-way HKDF-SHA256 epoch chain so future ciphertexts heal automatically after any compromise.',
+        textContent: t('Performs a fresh ML-KEM-768 + X25519 hybrid encapsulation heal mixed into the one-way HKDF-SHA256 epoch chain so future ciphertexts heal automatically after any compromise.'),
       }),
       el(
         'label',
         { className: 'vw-toggle' },
         purgeToggle,
-        'Purge Prior Epoch Keys & re-seal all remote objects (rotates long-term ML-KEM-768 + X25519 keypairs)',
+        t('Purge Prior Epoch Keys & re-seal all remote objects (rotates long-term ML-KEM-768 + X25519 keypairs)'),
       ),
       el('div', { className: 'vw-row-wrap' }, rotateBtn),
     );
@@ -592,7 +602,7 @@ export function createSyncView() {
     const frag = document.createDocumentFragment();
 
     const providerSelect = el('select', { className: 'vw-select' });
-    for (const p of SYNC_PROVIDERS) {
+    for (const p of getSyncProviders()) {
       const opt = el('option', { value: p.id, textContent: p.label });
       if (p.id === selectedProvider) opt.selected = true;
       providerSelect.appendChild(opt);
@@ -609,31 +619,31 @@ export function createSyncView() {
 
       if (selectedProvider === 'gdrive') {
         const spaceSel = el('select', { className: 'vw-select vw-mono' });
-        spaceSel.appendChild(el('option', { value: 'appDataFolder', textContent: 'appDataFolder (Hidden isolated app folder — Recommended)' }));
-        spaceSel.appendChild(el('option', { value: 'drive', textContent: 'drive (Standard Google Drive folder)' }));
+        spaceSel.appendChild(el('option', { value: 'appDataFolder', textContent: t('appDataFolder (Hidden isolated app folder — Recommended)') }));
+        spaceSel.appendChild(el('option', { value: 'drive', textContent: t('drive (Standard Google Drive folder)') }));
 
-        const folderIdIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: 'Optional parent folder ID (only for drive space)' });
-        const clientIdIn = el('input', { type: 'text', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: 'Google OAuth 2.0 Client ID' });
-        const clientSecretIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: 'Google OAuth Client Secret' });
-        const refreshTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: 'OAuth Refresh Token (offline access)' });
-        const accessTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: 'Optional short-lived Access Token' });
+        const folderIdIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: t('Optional parent folder ID (only for drive space)') });
+        const clientIdIn = el('input', { type: 'text', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: t('Google OAuth 2.0 Client ID') });
+        const clientSecretIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: t('Google OAuth Client Secret') });
+        const refreshTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: t('OAuth Refresh Token (offline access)') });
+        const accessTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: t('Optional short-lived Access Token') });
 
-        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Drive Space' }), spaceSel));
-        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Folder ID (Optional)' }), folderIdIn));
+        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Drive Space') }), spaceSel));
+        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Folder ID (Optional)') }), folderIdIn));
         pFrag.appendChild(
           el(
             'div',
             { className: 'vw-grid-2' },
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'OAuth Client ID' }), clientIdIn),
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'OAuth Client Secret' }), clientSecretIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('OAuth Client ID') }), clientIdIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('OAuth Client Secret') }), clientSecretIn),
           ),
         );
         pFrag.appendChild(
           el(
             'div',
             { className: 'vw-grid-2' },
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Refresh Token' }), refreshTokenIn),
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Access Token (Optional)' }), accessTokenIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Refresh Token') }), refreshTokenIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Access Token (Optional)') }), accessTokenIn),
           ),
         );
 
@@ -654,27 +664,27 @@ export function createSyncView() {
         };
       } else if (selectedProvider === 'gcs') {
         const bucketIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: 'my-voidwaifu-vault-bucket' });
-        const prefixIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: 'voidwaifu/vault (optional prefix)' });
-        const saFileIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: '/path/to/service-account.json (recommended)' });
+        const prefixIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: t('voidwaifu/vault (optional prefix)') });
+        const saFileIn = el('input', { type: 'text', className: 'vw-input vw-mono', placeholder: t('/path/to/service-account.json (recommended)') });
         const saJsonIn = el('textarea', {
           className: 'vw-textarea vw-mono',
           rows: 3,
           autocomplete: 'off',
-          placeholder: 'Optional inline Service Account JSON (cleared immediately after save; never stored in browser)',
+          placeholder: t('Optional inline Service Account JSON (cleared immediately after save; never stored in browser)'),
         });
-        const accessTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: 'Optional Bearer Access Token (alternative to SA)' });
+        const accessTokenIn = el('input', { type: 'password', className: 'vw-input vw-mono', autocomplete: 'off', placeholder: t('Optional Bearer Access Token (alternative to SA)') });
 
         pFrag.appendChild(
           el(
             'div',
             { className: 'vw-grid-2' },
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'GCS Bucket Name' }), bucketIn),
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Object Prefix' }), prefixIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('GCS Bucket Name') }), bucketIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Object Prefix') }), prefixIn),
           ),
         );
-        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Service Account Key File Path' }), saFileIn));
-        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Or Inline Service Account JSON' }), saJsonIn));
-        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Or Direct Access Token' }), accessTokenIn));
+        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Service Account Key File Path') }), saFileIn));
+        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Or Inline Service Account JSON') }), saJsonIn));
+        pFrag.appendChild(el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Or Direct Access Token') }), accessTokenIn));
 
         readProviderPayload = () => ({
           gcs: {
@@ -693,16 +703,16 @@ export function createSyncView() {
         const rootDirIn = el('input', {
           type: 'text',
           className: 'vw-input vw-mono',
-          placeholder: '/Volumes/NAS/voidwaifu-encrypted-mirror or ~/Syncthing/voidwaifu-vault',
+          placeholder: '/Volumes/NAS/voidwaifu-encrypted-mirror',
         });
 
         pFrag.appendChild(
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Encrypted Mirror Directory' }), rootDirIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Encrypted Mirror Directory') }), rootDirIn),
         );
         pFrag.appendChild(
           el('div', {
             className: 'vw-field-hint',
-            textContent: 'Stores blinded, Padmé-padded XChaCha20-Poly1305 blobs locally (ideal for iCloud Drive, Syncthing, NAS, or offline verification).',
+            textContent: t('Stores blinded, Padmé-padded XChaCha20-Poly1305 blobs locally (ideal for iCloud Drive, Syncthing, NAS, or offline verification).'),
           }),
         );
 
@@ -735,7 +745,7 @@ export function createSyncView() {
     const saveCfgBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-primary',
-      textContent: 'Save Backend Config',
+      textContent: t('Save Backend Config'),
       disabled: busy,
       onClick: async () => {
         const cfg = {
@@ -751,9 +761,9 @@ export function createSyncView() {
           clearSensitiveInputs();
           status = unwrapStatus(res) || status;
           store.syncStatus = status;
-          showToast(`Saved ${selectedProvider} sync backend configuration (0600 server-side)`, 'success');
+          showToast(t('Saved ${provider} sync backend configuration (0600 server-side)', { provider: selectedProvider }), 'success');
         } catch (err) {
-          showToast(err.message || 'Failed to save sync config', 'error', 5000);
+          showToast(err.message || t('Failed to save sync config'), 'error', 5000);
         } finally {
           busy = false;
           await refreshAll(true);
@@ -762,10 +772,10 @@ export function createSyncView() {
     });
 
     frag.appendChild(
-      el('div', { className: 'vw-section-title' }, el('span', { textContent: 'Cloud Storage Provider' }), saveCfgBtn),
+      el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Cloud Storage Provider') }), saveCfgBtn),
     );
     frag.appendChild(
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Sync Target' }), providerSelect),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Sync Target') }), providerSelect),
     );
     frag.appendChild(dynamicFields);
     frag.appendChild(
@@ -775,20 +785,20 @@ export function createSyncView() {
         el(
           'div',
           { className: 'vw-field' },
-          el('label', { className: 'vw-field-label', textContent: 'Auto-Rotate Interval (Days)' }),
+          el('label', { className: 'vw-field-label', textContent: t('Auto-Rotate Interval (Days)') }),
           autoRotateIn,
         ),
         el(
           'div',
           { className: 'vw-field', style: { 'justify-content': 'flex-end' } },
-          el('label', { className: 'vw-toggle' }, includeSecretsChk, 'Sync secrets.json (isolated HKDF domain)'),
+          el('label', { className: 'vw-toggle' }, includeSecretsChk, t('Sync secrets.json (isolated HKDF domain)')),
         ),
       ),
     );
     frag.appendChild(
       el('div', {
         className: 'vw-field-hint',
-        textContent: 'Credentials are stored strictly server-side in .voidwaifu-sync.json (mode 0600) and are never written to browser storage.',
+        textContent: t('Credentials are stored strictly server-side in .voidwaifu-sync.json (mode 0600) and are never written to browser storage.'),
       }),
     );
 
@@ -805,51 +815,75 @@ export function createSyncView() {
     const runAuditBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
-      textContent: '▶ Run Live Audit',
+      textContent: `▶ ${t('Run Live Audit')}`,
       disabled: busy,
       onClick: runAuditOnly,
     });
 
     const argonDetail = hasAudit
-      ? `${a.kdf || 'Argon2id'} (${Math.round((Number(a.argon2_memory_kib) || 65536) / 1024)} MiB, t=${a.argon2_time ?? 3}, p=${a.argon2_threads ?? 4}) + 256-bit Recovery Key`
-      : 'Argon2id memory-hard KDF mixed with 256-bit offline Recovery Key (vwk1-...)';
+      ? t('${kdf} (${mem} MiB, t=${time}, p=${threads}) + 256-bit Recovery Key', {
+          kdf: a.kdf || 'Argon2id',
+          mem: Math.round((Number(a.argon2_memory_kib) || 65536) / 1024),
+          time: a.argon2_time ?? 3,
+          threads: a.argon2_threads ?? 4,
+        })
+      : t('Argon2id memory-hard KDF mixed with 256-bit offline Recovery Key (vwk1-...)');
 
     const pqDetail = hasAudit
-      ? `${a.post_quantum_kem || 'ML-KEM-768 (NIST FIPS 203) + X25519 Hybrid'}${a.last_pq_heal_epoch ? ` · Last heal: Epoch #${a.last_pq_heal_epoch}` : ''}`
-      : 'ML-KEM-768 (NIST FIPS 203) + X25519 Hybrid KEM key encapsulation';
+      ? `${a.post_quantum_kem || 'ML-KEM-768 (NIST FIPS 203) + X25519 Hybrid'}${a.last_pq_heal_epoch ? ` · ${t('Last heal: Epoch #${epoch}', { epoch: a.last_pq_heal_epoch })}` : ''}`
+      : t('ML-KEM-768 (NIST FIPS 203) + X25519 Hybrid KEM key encapsulation');
 
     const ratchetDetail = hasAudit
-      ? `${a.forward_secrecy || 'One-Way HKDF-SHA256 Ratchet'} · Epoch #${a.current_epoch ?? 0} · Retained keys: ${a.active_epoch_keys_retained ?? 0}`
-      : 'One-Way HKDF-SHA256 epoch chain ratchet with zeroizable RAM sessions';
+      ? t('${ratchet} · Epoch #${epoch} · Retained keys: ${retained}', {
+          ratchet: a.forward_secrecy || 'HKDF-SHA256',
+          epoch: a.current_epoch ?? 0,
+          retained: a.active_epoch_keys_retained ?? 0,
+        })
+      : t('One-Way HKDF-SHA256 epoch chain ratchet with zeroizable RAM sessions');
 
     const aeadDetail = hasAudit
-      ? `${a.aead_cipher || 'XChaCha20-Poly1305'} · Per-chunk unique DEK: ${a.per_chunk_unique_dek !== false ? 'YES' : 'NO'}`
-      : 'XChaCha20-Poly1305 AEAD with fresh random 256-bit DEK per 64 KiB chunk';
+      ? t('${cipher} · Per-chunk unique DEK: ${flag}', {
+          cipher: a.aead_cipher || 'XChaCha20-Poly1305',
+          flag: a.per_chunk_unique_dek !== false ? t('YES') : t('NO'),
+        })
+      : t('XChaCha20-Poly1305 AEAD with fresh random 256-bit DEK per 64 KiB chunk');
 
     const padmeOk = hasAudit
       ? (a.remote_padme_sizes_compliant !== false && a.remote_filenames_blinded !== false)
       : true;
     const padmeDetail = hasAudit
-      ? `${a.length_hiding || 'Padmé (min 4096 bytes)'} · Objects: ${a.remote_object_count ?? 0} · Filenames blinded: ${a.remote_filenames_blinded ? 'YES' : 'NO'} · Sizes compliant: ${a.remote_padme_sizes_compliant ? 'YES' : 'NO'}`
-      : 'Padmé length hiding + HMAC-SHA256 blinded remote object keys';
+      ? t('${scheme} · Objects: ${count} · Filenames blinded: ${blinded} · Sizes compliant: ${compliant}', {
+          scheme: a.length_hiding || 'Padmé (min 4096 B)',
+          count: a.remote_object_count ?? 0,
+          blinded: a.remote_filenames_blinded ? t('YES') : t('NO'),
+          compliant: a.remote_padme_sizes_compliant ? t('YES') : t('NO'),
+        })
+      : t('Padmé length hiding + HMAC-SHA256 blinded remote object keys');
 
     const edDetail = hasAudit
-      ? `${a.manifest_signature || 'Ed25519'} · Monotonic Seq #${a.anti_rollback_seq ?? 0} · Pin: ${a.pinned_sign_key_fingerprint || 'pending init'}`
-      : 'Ed25519 signed manifests with strict monotonic sequence anti-rollback pinning';
+      ? t('${sig} · Monotonic Seq #${seq} · Pin: ${pin}', {
+          sig: a.manifest_signature || 'Ed25519',
+          seq: a.anti_rollback_seq ?? 0,
+          pin: a.pinned_sign_key_fingerprint || t('pending init'),
+        })
+      : t('Ed25519 signed manifests with strict monotonic sequence anti-rollback pinning');
 
     const secretsExcluded = hasAudit ? Boolean(a.secrets_excluded_by_default) : true;
     const secretsDetail = hasAudit
-      ? `${secretsExcluded ? 'Excluded from sync by default' : 'Opt-in sync enabled'} · Domain: ${a.secrets_domain_separation || 'voidwaifu-sync-v1-secrets-domain'}`
-      : 'Excluded by default; opt-in uses cryptographically separated HKDF secrets domain key';
+      ? t('${mode} · Domain: ${domain}', {
+          mode: secretsExcluded ? t('Excluded from sync by default') : t('Opt-in sync enabled'),
+          domain: a.secrets_domain_separation || 'voidwaifu-sync-v1-secrets-domain',
+        })
+      : t('Excluded by default; opt-in uses cryptographically separated HKDF secrets domain key');
 
     const checks = [
-      { title: 'Argon2id + Recovery Key', ok: !hasAudit || a.dual_factor_root_key !== false, badge: 'DUAL-FACTOR', detail: argonDetail },
-      { title: 'ML-KEM-768 + X25519 Hybrid PQ', ok: true, badge: 'POST-QUANTUM', detail: pqDetail },
-      { title: 'One-Way Hash Ratchet', ok: true, badge: 'FORWARD SECRECY', detail: ratchetDetail },
-      { title: 'XChaCha20-Poly1305', ok: !hasAudit || a.per_chunk_unique_dek !== false, badge: 'AEAD + DEK', detail: aeadDetail },
-      { title: 'Padmé Size Hiding', ok: padmeOk, badge: padmeOk ? 'BLINDED' : 'WARNING', detail: padmeDetail },
-      { title: 'Ed25519 Anti-Rollback', ok: true, badge: 'SIGNED MANIFEST', detail: edDetail },
-      { title: 'secrets.json Isolation', ok: true, badge: secretsExcluded ? 'EXCLUDED' : 'DOMAIN-ISOLATED', detail: secretsDetail },
+      { title: t('Argon2id + Recovery Key'), ok: !hasAudit || a.dual_factor_root_key !== false, badge: t('DUAL-FACTOR'), detail: argonDetail },
+      { title: t('ML-KEM-768 + X25519 Hybrid PQ'), ok: true, badge: t('POST-QUANTUM'), detail: pqDetail },
+      { title: t('One-Way Hash Ratchet'), ok: true, badge: t('FORWARD SECRECY'), detail: ratchetDetail },
+      { title: 'XChaCha20-Poly1305', ok: !hasAudit || a.per_chunk_unique_dek !== false, badge: t('AEAD + DEK'), detail: aeadDetail },
+      { title: t('Padmé Size Hiding'), ok: padmeOk, badge: padmeOk ? t('BLINDED') : t('WARNING'), detail: padmeDetail },
+      { title: t('Ed25519 Anti-Rollback'), ok: true, badge: t('SIGNED MANIFEST'), detail: edDetail },
+      { title: t('secrets.json Isolation'), ok: true, badge: secretsExcluded ? t('EXCLUDED') : t('DOMAIN-ISOLATED'), detail: secretsDetail },
     ];
 
     const listEl = el('div', { className: 'vw-field' });
@@ -873,17 +907,22 @@ export function createSyncView() {
     const warningNode = unblinded.length > 0
       ? el('div', {
           className: 'vw-recovery-warn',
-          textContent: `Warning: ${unblinded.length} unblinded remote object key(s) detected: ${unblinded.slice(0, 5).join(', ')}`,
+          textContent: t('Warning: ${count} unblinded remote object key(s) detected: ${keys}', {
+            count: unblinded.length,
+            keys: unblinded.slice(0, 5).join(', '),
+          }),
         })
       : null;
 
     auditCard.replaceChildren(
-      el('div', { className: 'vw-section-title' }, el('span', { textContent: 'Cryptographic Security Audit' }), runAuditBtn),
+      el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Cryptographic Security Audit') }), runAuditBtn),
       el('div', {
         className: 'vw-field-hint',
         textContent: hasAudit
-          ? `Protocol v${a.protocol_version ?? 1} · Live verification of cipher suite, blinded remote objects, and Padmé padding compliance.`
-          : 'Live cryptographic posture verification against /api/v1/sync/audit.',
+          ? t('Protocol v${version} · Live verification of cipher suite, blinded remote objects, and Padmé padding compliance.', {
+              version: a.protocol_version ?? 1,
+            })
+          : t('Live cryptographic posture verification against /api/v1/sync/audit.'),
       }),
       warningNode,
       listEl,

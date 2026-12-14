@@ -329,6 +329,28 @@ a:hover {
   flex-shrink: 0;
 }
 
+.vw-lang-select {
+  width: auto;
+  max-width: 132px;
+  min-width: 92px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-0);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vw-lang-select:hover {
+  border-color: var(--border-strong);
+}
+
 .vw-status-pill {
   display: inline-flex;
   align-items: center;
@@ -2014,6 +2036,13 @@ a:hover {
     font-size: 11px;
   }
 
+  .vw-lang-select {
+    max-width: 96px;
+    min-width: 72px;
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+
   .vw-sidebar {
     position: fixed;
     top: var(--topbar-h);
@@ -2090,5 +2119,103 @@ a:hover {
   .vw-msg-avatar {
     width: 32px;
     height: 32px;
+  }
+}
+
+/* ============================================================
+ * RTL Layout Polish (Arabic / ar-sa)
+ * ============================================================ */
+
+html[dir="rtl"] .vw-sidebar,
+html[dir="rtl"] .vw-pane-left {
+  border-right: 0;
+  border-left: 1px solid var(--border);
+}
+
+html[dir="rtl"] .vw-pane-right {
+  border-left: 0;
+  border-right: 1px solid var(--border);
+}
+
+html[dir="rtl"] .vw-char-item {
+  text-align: right;
+}
+
+html[dir="rtl"] .vw-char-item.is-active {
+  border-left: 1px solid var(--border-strong);
+  border-right: 2px solid var(--accent-magenta);
+}
+
+html[dir="rtl"] .vw-chat-item.is-active {
+  border-left: 1px solid var(--border-strong);
+  border-right: 2px solid var(--accent-cyan);
+}
+
+html[dir="rtl"] .vw-msg {
+  border-left-width: 1px;
+  border-left-color: var(--border);
+  border-right: 3px solid var(--accent-magenta);
+}
+
+html[dir="rtl"] .vw-msg.is-user {
+  border-right-color: var(--accent-cyan);
+}
+
+html[dir="rtl"] .vw-msg.is-system {
+  border-right-color: var(--accent-violet);
+}
+
+html[dir="rtl"] .vw-msg.vw-arena-agent-msg {
+  border-left-width: 1px;
+  border-left-color: var(--border);
+  border-right-width: 3px;
+  border-right-color: var(--agent-color, var(--accent-magenta));
+}
+
+html[dir="rtl"] .vw-md blockquote {
+  border-left: 0;
+  border-right: 3px solid var(--accent-violet);
+}
+
+html[dir="rtl"] .vw-md ul,
+html[dir="rtl"] .vw-md ol {
+  padding-left: 0;
+  padding-right: 1.45em;
+}
+
+html[dir="rtl"] .vw-arena-ask-pill,
+html[dir="rtl"] .vw-arena-agent-editor {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--agent-color, var(--accent-cyan));
+}
+
+html[dir="rtl"] .vw-sync-last-stats {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--accent-cyan);
+}
+
+html[dir="rtl"] .vw-recovery-warn {
+  border-left: 1px solid var(--recovery-warn-border);
+  border-right: 3px solid var(--danger);
+}
+
+html[dir="rtl"] .vw-audit-row {
+  border-left: 1px solid var(--border);
+  border-right: 3px solid var(--success);
+}
+
+html[dir="rtl"] .vw-audit-row.is-warn {
+  border-right-color: var(--warn);
+}
+
+@media (max-width: 860px) {
+  html[dir="rtl"] .vw-sidebar {
+    left: auto;
+    right: 0;
+    transform: translateX(104%);
+  }
+
+  html[dir="rtl"] .vw-sidebar.is-open {
+    transform: translateX(0);
   }
 }

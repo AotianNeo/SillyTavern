@@ -1,11 +1,21 @@
 /**
  * VoidWaifu Web UI Entrypoint.
- * Parallel sub-100ms bootstrap, crisp top navigation, Cmd/Ctrl+K quick character filter.
+ * Parallel sub-100ms bootstrap, crisp top navigation, Cmd/Ctrl+K quick character filter,
+ * and live 17-language SillyTavern-compatible i18n switching with zero page reloads.
  * Pure DOM construction only, zero external CDN calls, zero browser storage for secrets.
  */
 
 import * as api from './api.js';
 import { store, el, onState, emitState, showToast } from './state.js';
+import {
+  initI18n,
+  setLanguage,
+  getLanguage,
+  getLanguages,
+  normalizeLanguage,
+  onLanguageChange,
+  t,
+} from './i18n.js';
 import { createChatView } from './views/chat.js';
 import { createRoomsView } from './views/rooms.js';
 import { createCharactersView } from './views/characters.js';
@@ -14,15 +24,17 @@ import { createPresetsView, normalizeSecretsList, normalizeEngineStatus } from '
 import { createSyncView } from './views/sync.js';
 import { createPocketAgentView } from './views/pocketagent.js';
 
-const NAV_ITEMS = [
-  { id: 'chat', label: 'Chat' },
-  { id: 'rooms', label: 'Arena' },
-  { id: 'characters', label: 'Characters' },
-  { id: 'worldinfo', label: 'World Info' },
-  { id: 'presets', label: 'Engines' },
-  { id: 'sync', label: 'Cloud Sync' },
-  { id: 'pocketagent', label: 'PocketAgent' },
-];
+function getNavItems() {
+  return [
+    { id: 'chat', label: t('Chat') },
+    { id: 'rooms', label: t('Arena') },
+    { id: 'characters', label: t('Characters') },
+    { id: 'worldinfo', label: t('World Info') },
+    { id: 'presets', label: t('Engines') },
+    { id: 'sync', label: t('Cloud Sync') },
+    { id: 'pocketagent', label: t('PocketAgent') },
+  ];
+}
 
 function unwrapArray(res, ...keys) {
   if (Array.isArray(res)) return res;
@@ -34,9 +46,12 @@ function unwrapArray(res, ...keys) {
   return [];
 }
 
-function boot() {
+async function boot() {
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
+
+  // Auto-detect browser language & load active locale BEFORE first view mount
+  await initI18n();
 
   let activeViewController = null;
 
@@ -46,7 +61,7 @@ function boot() {
   const mobileMenuBtn = el('button', {
     type: 'button',
     className: 'vw-mobile-menu-btn',
-    'aria-label': 'Toggle navigation drawer',
+    'aria-label': t('Toggle navigation drawer'),
     textContent: '☰',
     onClick: () => {
       if (store.view !== 'chat') {
@@ -69,11 +84,12 @@ function boot() {
   );
 
   const navButtons = new Map();
-  const nav = el('nav', { className: 'vw-nav', 'aria-label': 'Primary views' });
-  for (const item of NAV_ITEMS) {
+  const nav = el('nav', { className: 'vw-nav', 'aria-label': t('Primary views') });
+  for (const item of getNavItems()) {
     const btn = el('button', {
       type: 'button',
       className: item.id === store.view ? 'vw-nav-btn is-active' : 'vw-nav-btn',
+      dataset: { view: item.id },
       textContent: item.label,
       onClick: () => {
         if (store.view !== item.id) {
@@ -89,15 +105,40 @@ function boot() {
   }
 
   const statusDot = el('span', { className: 'vw-status-dot' });
-  const statusLabel = el('span', { className: 'vw-status-text-hide-sm', textContent: 'connecting' });
-  const statusPill = el('div', { className: 'vw-status-pill', title: 'Backend health status' }, statusDot, statusLabel);
+  const statusLabel = el('span', { className: 'vw-status-text-hide-sm', textContent: t('connecting') });
+  const statusPill = el(
+    'div',
+    { className: 'vw-status-pill', title: t('Backend health status') },
+    statusDot,
+    statusLabel,
+  );
+
+  const langSelect = el('select', {
+    className: 'vw-select vw-lang-select',
+    'aria-label': t('Language'),
+    title: t('Language'),
+  });
+  for (const entry of getLanguages()) {
+    const opt = el('option', { value: entry.lang, textContent: entry.display });
+    if (entry.lang === getLanguage()) {
+      opt.selected = true;
+    }
+    langSelect.appendChild(opt);
+  }
+  langSelect.addEventListener('change', () => {
+    const nextLang = langSelect.value;
+    if (store.settings && typeof store.settings === 'object') {
+      store.settings.language = nextLang;
+    }
+    setLanguage(nextLang, true);
+  });
 
   let currentTheme = document.documentElement.dataset.theme === 'obsidian' ? 'obsidian' : 'light';
   const themeBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-mono',
-    title: 'Toggle Light / Dark theme',
-    textContent: currentTheme === 'light' ? '☾ Dark' : '☀ Light',
+    title: t('Toggle Light / Dark theme'),
+    textContent: currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`,
     onClick: () => {
       applyTheme(currentTheme === 'light' ? 'obsidian' : 'light', true);
     },
@@ -106,7 +147,7 @@ function boot() {
   function applyTheme(theme, persist) {
     currentTheme = theme === 'obsidian' ? 'obsidian' : 'light';
     document.documentElement.dataset.theme = currentTheme;
-    themeBtn.textContent = currentTheme === 'light' ? '☾ Dark' : '☀ Light';
+    themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', currentTheme === 'light' ? '#F4F5F8' : '#09090D');
@@ -119,7 +160,7 @@ function boot() {
   const quickJumpBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-mono',
-    title: 'Quick character filter (Cmd/Ctrl+K)',
+    title: t('Quick character filter (Cmd/Ctrl+K)'),
     textContent: '⌘K',
     onClick: () => focusQuickFilter(),
   });
@@ -129,7 +170,7 @@ function boot() {
     { className: 'vw-topbar' },
     el('div', { className: 'vw-topbar-left' }, mobileMenuBtn, brand),
     nav,
-    el('div', { className: 'vw-topbar-right' }, themeBtn, quickJumpBtn, statusPill),
+    el('div', { className: 'vw-topbar-right' }, langSelect, themeBtn, quickJumpBtn, statusPill),
   );
 
   const workspace = el('div', { className: 'vw-workspace' });
@@ -137,7 +178,7 @@ function boot() {
   appRoot.replaceChildren(topbar, workspace);
 
   // ============================================================
-  // View Mounting
+  // View Mounting & Live i18n Re-Labeling
   // ============================================================
   function mountView(viewId) {
     for (const [id, btn] of navButtons.entries()) {
@@ -172,17 +213,38 @@ function boot() {
     statusDot.className = 'vw-status-dot';
     if (store.streaming || store.roomStreaming) {
       statusDot.classList.add('busy');
-      statusLabel.textContent = 'streaming';
+      statusLabel.textContent = t('streaming');
     } else if (store.health.ok) {
       statusDot.classList.add('ok');
-      statusLabel.textContent = 'online';
+      statusLabel.textContent = t('online');
+    } else if (store.health.status === 'connecting') {
+      statusLabel.textContent = t('connecting');
     } else {
       statusDot.classList.add('err');
-      statusLabel.textContent = store.health.status || 'offline';
+      statusLabel.textContent = !store.health.status || store.health.status === 'offline'
+        ? t('offline')
+        : store.health.status;
     }
     if (store.health.version) {
       versionBadge.textContent = store.health.version;
     }
+  }
+
+  function updateTopbarLabels() {
+    mobileMenuBtn.setAttribute('aria-label', t('Toggle navigation drawer'));
+    nav.setAttribute('aria-label', t('Primary views'));
+    for (const item of getNavItems()) {
+      const btn = navButtons.get(item.id);
+      if (btn) btn.textContent = item.label;
+    }
+    statusPill.title = t('Backend health status');
+    themeBtn.title = t('Toggle Light / Dark theme');
+    themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
+    quickJumpBtn.title = t('Quick character filter (Cmd/Ctrl+K)');
+    langSelect.setAttribute('aria-label', t('Language'));
+    langSelect.title = t('Language');
+    langSelect.value = getLanguage();
+    updateHealthBadge();
   }
 
   function focusQuickFilter() {
@@ -208,6 +270,10 @@ function boot() {
   onState('view', () => mountView(store.view));
   onState('streaming', updateHealthBadge);
   onState('health', updateHealthBadge);
+  onLanguageChange(() => {
+    updateTopbarLabels();
+    mountView(store.view);
+  });
 
   // Mount initial view immediately so first paint happens in <16ms
   mountView(store.view);
@@ -229,7 +295,7 @@ function boot() {
     } else {
       store.health.ok = false;
       store.health.status = 'offline';
-      showToast('Backend unreachable — check VoidWaifu server', 'error');
+      showToast(t('Backend unreachable — check VoidWaifu server'), 'error');
     }
 
     if (versionR.status === 'fulfilled' && versionR.value) {
@@ -241,6 +307,12 @@ function boot() {
       store.settings = settingsR.value;
       if (settingsR.value.voidwaifu_theme === 'obsidian' || settingsR.value.voidwaifu_theme === 'light') {
         applyTheme(settingsR.value.voidwaifu_theme, false);
+      }
+      if (settingsR.value.language && typeof settingsR.value.language === 'string') {
+        const savedLang = normalizeLanguage(settingsR.value.language);
+        if (savedLang && savedLang !== getLanguage()) {
+          setLanguage(savedLang, false);
+        }
       }
       emitState('settings');
     }

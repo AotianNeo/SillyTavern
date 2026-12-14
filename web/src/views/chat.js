@@ -22,6 +22,7 @@ import {
   getActivePresetName,
 } from '../state.js';
 import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../markdown.js';
+import { t } from '../i18n.js';
 
 const SYNC_TAIL_COUNT = 40;
 const CHUNK_BATCH_SIZE = 60;
@@ -113,14 +114,14 @@ export function createChatView() {
   // ============================================================
   // Left Sidebar: Characters + Chats
   // ============================================================
-  const sidebar = el('aside', { className: 'vw-sidebar', 'aria-label': 'Characters and chats' });
+  const sidebar = el('aside', { className: 'vw-sidebar', 'aria-label': t('Characters and chats') });
 
   const charFilterInput = el('input', {
     id: 'vw-char-filter',
     type: 'search',
     className: 'vw-input',
-    placeholder: 'Filter characters… (Cmd/Ctrl+K)',
-    'aria-label': 'Filter characters',
+    placeholder: t('Filter characters... (Cmd/Ctrl+K)'),
+    'aria-label': t('Filter characters'),
   });
 
   const importFileInput = el('input', {
@@ -134,30 +135,30 @@ export function createChatView() {
     if (!file) return;
     try {
       const imported = await api.importCharacter(file);
-      showToast(`Imported character: ${imported?.name || file.name}`, 'success');
+      showToast(t('Imported character: ${name}', { name: imported?.name || file.name }), 'success');
       await reloadCharacters(imported?.avatar || null);
     } catch (err) {
-      showToast(err.message || 'Character import failed', 'error');
+      showToast(err.message || t('Character import failed'), 'error');
     }
   });
 
   const charHeader = el(
     'div',
     { className: 'vw-section-title' },
-    el('span', { textContent: 'Characters' }),
+    el('span', { textContent: t('Characters') }),
     el(
       'div',
       { className: 'vw-row' },
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-cyan',
-        textContent: '+ Import',
+        textContent: `+ ${t('Import')}`,
         onClick: () => importFileInput.click(),
       }),
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs',
-        textContent: 'Edit',
+        textContent: t('Edit'),
         onClick: () => {
           store.view = 'characters';
           emitState('view');
@@ -179,20 +180,20 @@ export function createChatView() {
   const chatHeaderSide = el(
     'div',
     { className: 'vw-section-title' },
-    el('span', { textContent: 'Chats' }),
+    el('span', { textContent: t('Chats') }),
     el(
       'div',
       { className: 'vw-row' },
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs',
-        textContent: 'Search',
+        textContent: t('Search'),
         onClick: () => openChatSearchModal(),
       }),
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-primary',
-        textContent: '+ New',
+        textContent: `+ ${t('New')}`,
         onClick: () => handleCreateChat(),
       }),
     ),
@@ -212,7 +213,7 @@ export function createChatView() {
   // ============================================================
   // Main Chat Stage
   // ============================================================
-  const stage = el('section', { className: 'vw-chat-stage', 'aria-label': 'Active conversation' });
+  const stage = el('section', { className: 'vw-chat-stage', 'aria-label': t('Active conversation') });
 
   const headerAvatar = el('img', {
     className: 'vw-chat-header-avatar',
@@ -223,15 +224,15 @@ export function createChatView() {
     headerAvatar.src = '/assets/logo.svg';
   });
 
-  const headerCharName = el('span', { textContent: 'Select a Character' });
-  const headerMsgCount = el('span', { className: 'vw-pill vw-pill-cyan', textContent: '0 msgs' });
-  const headerFile = el('div', { className: 'vw-chat-header-file', textContent: 'No chat loaded' });
+  const headerCharName = el('span', { textContent: t('Select a Character') });
+  const headerMsgCount = el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('${count} msgs', { count: 0 }) });
+  const headerFile = el('div', { className: 'vw-chat-header-file', textContent: t('No chat loaded') });
 
   const presetPill = el('button', {
     type: 'button',
     className: 'vw-pill vw-pill-violet',
-    title: 'Active OpenAI preset — click to configure',
-    textContent: 'Preset: Default',
+    title: t('Active OpenAI preset — click to configure'),
+    textContent: t('Preset: ${name}', { name: t('Default') }),
     onClick: () => {
       store.view = 'presets';
       emitState('view');
@@ -241,8 +242,8 @@ export function createChatView() {
   const worldPill = el('button', {
     type: 'button',
     className: 'vw-pill vw-pill-magenta',
-    title: 'Active World Info lorebooks — click to configure',
-    textContent: 'WI: 0',
+    title: t('Active World Info lorebooks — click to configure'),
+    textContent: t('WI: ${count}', { count: 0 }),
     onClick: () => {
       store.view = 'worldinfo';
       emitState('view');
@@ -252,14 +253,14 @@ export function createChatView() {
   const inspectBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm',
-    textContent: 'Inspect Prompt',
+    textContent: t('Inspect Prompt'),
     onClick: () => openPromptInspector(),
   });
 
   const headerStopBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-btn-danger',
-    textContent: '■ Stop',
+    textContent: `■ ${t('Stop')}`,
     hidden: true,
     onClick: () => stopGeneration(),
   });
@@ -288,20 +289,20 @@ export function createChatView() {
   const composerInput = el('textarea', {
     className: 'vw-composer-input',
     rows: 1,
-    placeholder: 'Write a message…',
-    'aria-label': 'Message composer',
+    placeholder: t('Write a message...'),
+    'aria-label': t('Message composer'),
   });
 
   const sendBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary',
-    textContent: 'Send',
+    textContent: t('Send'),
   });
 
   const regenLastBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm',
-    textContent: '↻ Regenerate',
+    textContent: `↻ ${t('Regenerate')}`,
     onClick: () => handleRegenerateLast(),
   });
 
@@ -312,7 +313,7 @@ export function createChatView() {
 
   const composerHint = el('span', {
     className: 'vw-mono',
-    textContent: 'Zero-truncation DOM • Ctrl+F searches full history',
+    textContent: t('Zero-truncation DOM • Ctrl+F searches full history'),
   });
 
   const composerWrap = el(
@@ -328,7 +329,7 @@ export function createChatView() {
         el(
           'div',
           { className: 'vw-row-wrap' },
-          el('label', { className: 'vw-toggle' }, enterCheckbox, 'Enter sends (Shift+Enter newline)'),
+          el('label', { className: 'vw-toggle' }, enterCheckbox, t('Enter sends (Shift+Enter newline)')),
           regenLastBtn,
         ),
         composerHint,
@@ -393,7 +394,7 @@ export function createChatView() {
         renderCharacterList();
       }
     } catch (err) {
-      showToast(err.message || 'Failed to load characters', 'error');
+      showToast(err.message || t('Failed to load characters'), 'error');
     }
   }
 
@@ -428,7 +429,7 @@ export function createChatView() {
         await handleCreateChat(true);
       }
     } catch (err) {
-      showToast(err.message || 'Failed to open character', 'error');
+      showToast(err.message || t('Failed to open character'), 'error');
     }
   }
 
@@ -447,14 +448,14 @@ export function createChatView() {
       updateStageHeader();
       renderFullChatStream();
     } catch (err) {
-      showToast(err.message || 'Failed to load chat history', 'error');
+      showToast(err.message || t('Failed to load chat history'), 'error');
     }
   }
 
   async function handleCreateChat(silent = false) {
     const avatar = store.activeCharacterAvatar;
     if (!avatar) {
-      showToast('Select a character first', 'warn');
+      showToast(t('Select a character first'), 'warn');
       return;
     }
     try {
@@ -474,9 +475,9 @@ export function createChatView() {
         updateStageHeader();
         renderFullChatStream();
       }
-      if (!silent) showToast('Started new chat session', 'success');
+      if (!silent) showToast(t('Started new chat session'), 'success');
     } catch (err) {
-      showToast(err.message || 'Failed to create chat', 'error');
+      showToast(err.message || t('Failed to create chat'), 'error');
     }
   }
 
@@ -484,10 +485,10 @@ export function createChatView() {
     const avatar = store.activeCharacterAvatar;
     if (!avatar || !oldName) return;
     const nextName = await showPromptModal({
-      title: 'Rename Chat',
-      label: 'New filename',
+      title: t('Rename Chat'),
+      label: t('New filename'),
       initialValue: oldName.replace(/\.jsonl$/i, ''),
-      confirmText: 'Rename',
+      confirmText: t('Rename'),
     });
     if (!nextName) return;
     try {
@@ -500,9 +501,9 @@ export function createChatView() {
       store.chats = unwrapArray(chatsRes, 'chats', 'files', 'items');
       renderChatList();
       updateStageHeader();
-      showToast('Chat renamed', 'success');
+      showToast(t('Chat renamed'), 'success');
     } catch (err) {
-      showToast(err.message || 'Rename failed', 'error');
+      showToast(err.message || t('Rename failed'), 'error');
     }
   }
 
@@ -510,9 +511,9 @@ export function createChatView() {
     const avatar = store.activeCharacterAvatar;
     if (!avatar || !fileName) return;
     const ok = await showConfirm({
-      title: 'Delete Chat',
-      message: `Permanently delete "${fileName}"? This cannot be undone.`,
-      confirmText: 'Delete Chat',
+      title: t('Delete Chat'),
+      message: t('Permanently delete "${name}"? This cannot be undone.', { name: fileName }),
+      confirmText: t('Delete Chat'),
       danger: true,
     });
     if (!ok) return;
@@ -535,9 +536,9 @@ export function createChatView() {
       } else {
         renderChatList();
       }
-      showToast('Chat deleted', 'info');
+      showToast(t('Chat deleted'), 'info');
     } catch (err) {
-      showToast(err.message || 'Delete failed', 'error');
+      showToast(err.message || t('Delete failed'), 'error');
     }
   }
 
@@ -557,8 +558,8 @@ export function createChatView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'No characters' }),
-          el('div', { textContent: 'Import a SillyTavern PNG/JSON card or create one in Characters.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('No characters') }),
+          el('div', { textContent: t('Import a SillyTavern PNG/JSON card or create one in Characters.') }),
         ),
       );
       charListEl.replaceChildren(frag);
@@ -606,12 +607,12 @@ export function createChatView() {
   function renderChatList() {
     const frag = document.createDocumentFragment();
     if (!store.activeCharacterAvatar) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'Select a character to view chats.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('Select a character to view chats.') }));
       chatListEl.replaceChildren(frag);
       return;
     }
     if (store.chats.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No saved chats yet.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No saved chats yet.') }));
       chatListEl.replaceChildren(frag);
       return;
     }
@@ -621,7 +622,7 @@ export function createChatView() {
       const msgCount = typeof entry === 'object' ? (entry.chat_items ?? entry.message_count) : undefined;
       const byteSize = typeof entry === 'object' ? (entry.file_size ?? entry.size) : undefined;
       const count = msgCount !== undefined
-        ? `${msgCount} msgs`
+        ? t('${count} msgs', { count: msgCount })
         : (byteSize ? `${Math.round(byteSize / 1024)} KB` : '');
       const active = fileName === store.activeChatFile;
 
@@ -643,7 +644,7 @@ export function createChatView() {
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-xs vw-btn-ghost',
-            title: 'Rename chat',
+            title: t('Rename chat'),
             textContent: '✎',
             onClick: (ev) => {
               ev.stopPropagation();
@@ -653,7 +654,7 @@ export function createChatView() {
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-xs vw-btn-ghost',
-            title: 'Delete chat',
+            title: t('Delete chat'),
             textContent: '×',
             onClick: (ev) => {
               ev.stopPropagation();
@@ -670,17 +671,17 @@ export function createChatView() {
 
   function updateStageHeader() {
     const ch = store.activeCharacter;
-    headerCharName.textContent = ch?.name || 'Select a Character';
+    headerCharName.textContent = ch?.name || t('Select a Character');
     headerAvatar.src = ch?.avatar ? api.getCharacterThumbUrl(ch.avatar) : '/assets/logo.svg';
-    headerFile.textContent = store.activeChatFile || 'No active chat';
-    headerMsgCount.textContent = `${store.messages.length} msgs`;
+    headerFile.textContent = store.activeChatFile || t('No active chat');
+    headerMsgCount.textContent = t('${count} msgs', { count: store.messages.length });
 
-    presetPill.textContent = `Preset: ${getActivePresetName()}`;
+    presetPill.textContent = t('Preset: ${name}', { name: getActivePresetName() });
     const worlds = getGlobalActiveWorlds();
-    worldPill.textContent = `WI: ${worlds.length}`;
+    worldPill.textContent = t('WI: ${count}', { count: worlds.length });
 
     headerStopBtn.hidden = !store.streaming;
-    sendBtn.textContent = store.streaming ? '■ Stop' : 'Send';
+    sendBtn.textContent = store.streaming ? `■ ${t('Stop')}` : t('Send');
     sendBtn.className = store.streaming ? 'vw-btn vw-btn-danger' : 'vw-btn vw-btn-primary';
     regenLastBtn.disabled = store.streaming || !store.activeCharacterAvatar || store.messages.length === 0;
   }
@@ -710,8 +711,8 @@ export function createChatView() {
           'div',
           { className: 'vw-empty' },
           el('img', { src: '/assets/logo.svg', alt: 'VoidWaifu', width: 64, height: 64 }),
-          el('div', { className: 'vw-empty-title', textContent: 'VoidWaifu Studio Ready' }),
-          el('div', { textContent: 'Choose a character on the left or import a PNG/JSON card to begin.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('VoidWaifu Studio Ready') }),
+          el('div', { textContent: t('Choose a character on the left or import a PNG/JSON card to begin.') }),
         ),
       );
       return;
@@ -722,8 +723,8 @@ export function createChatView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: `Empty chat with ${store.activeCharacter?.name || 'Character'}` }),
-          el('div', { textContent: 'Send a message below to kick off the conversation.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('Empty chat with ${name}', { name: store.activeCharacter?.name || t('Character') }) }),
+          el('div', { textContent: t('Send a message below to kick off the conversation.') }),
         ),
       );
       return;
@@ -782,7 +783,10 @@ export function createChatView() {
 
       cursor = batchStart;
       const loadedCount = msgs.length - cursor;
-      hydrateBanner.textContent = `Hydrating full chat history: ${loadedCount} / ${msgs.length} messages (Ctrl+F ready)`;
+      hydrateBanner.textContent = t('Hydrating full chat history: ${loaded} / ${total} messages (Ctrl+F ready)', {
+        loaded: loadedCount,
+        total: msgs.length,
+      });
 
       if (cursor > 0) {
         hydrationRafId = requestAnimationFrame(hydrateNextBatch);
@@ -835,36 +839,36 @@ export function createChatView() {
     }
 
     // Header row
-    const authorName = msg.name || (isUser ? getUserName() : store.activeCharacter?.name || 'Assistant');
+    const authorName = msg.name || (isUser ? getUserName() : store.activeCharacter?.name || t('Assistant'));
     const actionsRow = el(
       'div',
       { className: 'vw-msg-actions' },
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-ghost',
-        title: 'Copy raw message',
-        textContent: 'Copy',
+        title: t('Copy raw message'),
+        textContent: t('Copy'),
         onClick: async () => {
           try {
             await navigator.clipboard.writeText(String(msg.mes || ''));
-            showToast('Message copied', 'success');
+            showToast(t('Message copied'), 'success');
           } catch {
-            showToast('Copy failed', 'error');
+            showToast(t('Copy failed'), 'error');
           }
         },
       }),
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-ghost',
-        title: 'Edit message',
-        textContent: 'Edit',
+        title: t('Edit message'),
+        textContent: t('Edit'),
         onClick: () => enterInlineEdit(article, index),
       }),
       !isUser
         ? el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-xs vw-btn-ghost',
-            title: 'Regenerate swipe',
+            title: t('Regenerate swipe'),
             textContent: '↻',
             onClick: () => handleRegenerateAt(index),
           })
@@ -872,7 +876,7 @@ export function createChatView() {
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-ghost',
-        title: 'Delete message',
+        title: t('Delete message'),
         textContent: '×',
         onClick: () => handleDeleteMessage(index),
       }),
@@ -925,7 +929,7 @@ export function createChatView() {
       frag.appendChild(renderMarkdown(displayBody));
     } else if (isStreaming && !combinedReasoning) {
       const p = el('p');
-      p.appendChild(el('span', { className: 'vw-field-hint', textContent: 'Generating…' }));
+      p.appendChild(el('span', { className: 'vw-field-hint', textContent: t('Generating...') }));
       frag.appendChild(p);
     }
 
@@ -944,7 +948,7 @@ export function createChatView() {
 
     const metaParts = [];
     if (msg.extra?.model) metaParts.push(String(msg.extra.model));
-    if (msg.extra?.token_count) metaParts.push(`${msg.extra.token_count} tok`);
+    if (msg.extra?.token_count) metaParts.push(t('${count} tok', { count: msg.extra.token_count }));
     if (msg.extra?.duration_ms) metaParts.push(`${msg.extra.duration_ms}ms`);
 
     if (!showSwipes && metaParts.length === 0) {
@@ -962,7 +966,7 @@ export function createChatView() {
         className: 'vw-btn vw-btn-xs',
         textContent: '‹',
         disabled: cur <= 0 || store.streaming,
-        title: 'Previous swipe',
+        title: t('Previous swipe'),
         onClick: () => handleSwipe(index, -1),
       });
 
@@ -976,7 +980,7 @@ export function createChatView() {
         className: 'vw-btn vw-btn-xs',
         textContent: cur >= total - 1 && isLastAssistant ? '+' : '›',
         disabled: store.streaming || (cur >= total - 1 && !isLastAssistant),
-        title: cur >= total - 1 && isLastAssistant ? 'Generate new swipe' : 'Next swipe',
+        title: cur >= total - 1 && isLastAssistant ? t('Generate new swipe') : t('Next swipe'),
         onClick: () => handleSwipe(index, 1),
       });
 
@@ -1021,7 +1025,7 @@ export function createChatView() {
     const saveBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-primary',
-      textContent: 'Save Edit',
+      textContent: t('Save Edit'),
       onClick: async () => {
         const updated = textarea.value;
         msg.mes = updated;
@@ -1030,14 +1034,14 @@ export function createChatView() {
         }
         rerenderSingleMessage(index, false);
         await persistFullChat();
-        showToast('Message updated', 'success');
+        showToast(t('Message updated'), 'success');
       },
     });
 
     const cancelBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm',
-      textContent: 'Cancel',
+      textContent: t('Cancel'),
       onClick: () => rerenderSingleMessage(index, false),
     });
 
@@ -1084,9 +1088,9 @@ export function createChatView() {
   async function handleDeleteMessage(index) {
     if (store.streaming) return;
     const ok = await showConfirm({
-      title: 'Delete Message',
-      message: `Delete message #${index + 1}?`,
-      confirmText: 'Delete',
+      title: t('Delete Message'),
+      message: t('Delete message #${num}?', { num: index + 1 }),
+      confirmText: t('Delete'),
       danger: true,
     });
     if (!ok) return;
@@ -1095,7 +1099,7 @@ export function createChatView() {
     updateStageHeader();
     renderFullChatStream();
     await persistFullChat();
-    showToast('Message deleted', 'info');
+    showToast(t('Message deleted'), 'info');
   }
 
   async function persistFullChat() {
@@ -1112,7 +1116,7 @@ export function createChatView() {
       }
       if (res?.tail_hash || res?.tailHash) store.chatTailHash = String(res.tail_hash || res.tailHash);
     } catch (err) {
-      showToast(err.message || 'Failed to save chat', 'error');
+      showToast(err.message || t('Failed to save chat'), 'error');
     }
   }
 
@@ -1149,7 +1153,7 @@ export function createChatView() {
 
   async function sendUserMessage(text) {
     if (!store.activeCharacterAvatar) {
-      showToast('Select a character first', 'warn');
+      showToast(t('Select a character first'), 'warn');
       return;
     }
     if (!store.activeChatFile) {
@@ -1363,16 +1367,16 @@ export function createChatView() {
             if (data.duration_ms) msg.extra.duration_ms = data.duration_ms;
             if (data.saved) serverSaved = true;
           } else if (type === 'error' || type === 'turn.failed') {
-            streamError = data.message || data.error || 'Generation error';
+            streamError = data.message || data.error || t('Generation error');
           }
         },
         ac.signal,
       );
     } catch (err) {
       if (err.name === 'AbortError') {
-        showToast('Generation stopped', 'info');
+        showToast(t('Generation stopped'), 'info');
       } else {
-        streamError = err.message || 'Generation failed';
+        streamError = err.message || t('Generation failed');
       }
     } finally {
       if (pendingRaf) {
@@ -1429,7 +1433,7 @@ export function createChatView() {
   // ============================================================
   async function openPromptInspector() {
     if (!store.activeCharacterAvatar) {
-      showToast('Select a character first', 'warn');
+      showToast(t('Select a character first'), 'warn');
       return;
     }
     try {
@@ -1447,10 +1451,10 @@ export function createChatView() {
       const stats = el(
         'div',
         { className: 'vw-row-wrap' },
-        el('span', { className: 'vw-pill vw-pill-cyan', textContent: `Est. Tokens: ${res?.estimated_tokens ?? 0}` }),
-        el('span', { className: 'vw-pill vw-pill-violet', textContent: `Context: ${res?.max_context ?? 0}` }),
-        el('span', { className: 'vw-pill vw-pill-magenta', textContent: `History Included: ${res?.history_included ?? 0}` }),
-        el('span', { className: 'vw-pill vw-pill-warn', textContent: `Dropped: ${res?.dropped_history ?? 0}` }),
+        el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('Est. Tokens: ${count}', { count: res?.estimated_tokens ?? 0 }) }),
+        el('span', { className: 'vw-pill vw-pill-violet', textContent: t('Context: ${count}', { count: res?.max_context ?? 0 }) }),
+        el('span', { className: 'vw-pill vw-pill-magenta', textContent: t('History Included: ${count}', { count: res?.history_included ?? 0 }) }),
+        el('span', { className: 'vw-pill vw-pill-warn', textContent: t('Dropped: ${count}', { count: res?.dropped_history ?? 0 }) }),
       );
       body.appendChild(stats);
 
@@ -1461,7 +1465,7 @@ export function createChatView() {
           wiWrap.appendChild(
             el('span', {
               className: 'vw-pill vw-pill-green',
-              textContent: `WI: ${hit.comment || hit.matched_key || `#${hit.uid}`}`,
+              textContent: t('WI: ${name}', { name: hit.comment || hit.matched_key || `#${hit.uid}` }),
             }),
           );
         }
@@ -1480,23 +1484,26 @@ export function createChatView() {
               { className: 'vw-row' },
               el('span', { className: 'vw-pill vw-pill-violet', textContent: String(m.role || 'system').toUpperCase() }),
               m.name ? el('span', { className: 'vw-field-hint', textContent: m.name }) : null,
-              el('span', { className: 'vw-field-hint', textContent: `#${i + 1} (${String(m.content || '').length} chars)` }),
+              el('span', {
+                className: 'vw-field-hint',
+                textContent: t('#${index} (${chars} chars)', { index: i + 1, chars: String(m.content || '').length }),
+              }),
             ),
             el('pre', { className: 'vw-inspector-pre', textContent: String(m.content || '') }),
           ),
         );
       }
 
-      const closeBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-primary', textContent: 'Close' });
+      const closeBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-primary', textContent: t('Close') });
       const modal = openModal({
-        title: 'Prompt Inspector',
+        title: t('Prompt Inspector'),
         body,
         footer: [closeBtn],
         large: true,
       });
       closeBtn.addEventListener('click', modal.close);
     } catch (err) {
-      showToast(err.message || 'Prompt preview failed', 'error');
+      showToast(err.message || t('Prompt preview failed'), 'error');
     }
   }
 
@@ -1504,7 +1511,7 @@ export function createChatView() {
     const queryInput = el('input', {
       type: 'search',
       className: 'vw-input',
-      placeholder: 'Search across saved .jsonl chats…',
+      placeholder: t('Search across saved .jsonl chats...'),
     });
     const scopeCheck = el('input', { type: 'checkbox', checked: Boolean(store.activeCharacterAvatar) });
     const resultsBox = el('div', { className: 'vw-field' });
@@ -1512,12 +1519,12 @@ export function createChatView() {
     const runSearch = async () => {
       const q = queryInput.value.trim();
       if (!q) return;
-      resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: 'Searching…' }));
+      resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: t('Searching...') }));
       try {
         const res = await api.searchChats(q, scopeCheck.checked ? store.activeCharacterAvatar || '' : '');
         const hits = unwrapArray(res, 'results', 'matches', 'hits');
         if (hits.length === 0) {
-          resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: 'No matching messages found.' }));
+          resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: t('No matching messages found.') }));
           return;
         }
         const frag = document.createDocumentFragment();
@@ -1545,7 +1552,7 @@ export function createChatView() {
               el('span', { className: 'vw-field-hint', textContent: hit.file_name || hit.file || '' }),
               hit.sender ? el('span', { className: 'vw-pill', textContent: hit.sender }) : null,
               (hit.message_index !== undefined || hit.line !== undefined)
-                ? el('span', { className: 'vw-field-hint', textContent: `msg #${(hit.message_index ?? hit.line) + 1}` })
+                ? el('span', { className: 'vw-field-hint', textContent: t('msg #${num}', { num: (hit.message_index ?? hit.line) + 1 }) })
                 : null,
             ),
             el('div', { textContent: String(hit.snippet || hit.text || hit.mes || '').slice(0, 220) }),
@@ -1554,7 +1561,7 @@ export function createChatView() {
         }
         resultsBox.replaceChildren(frag);
       } catch (err) {
-        resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: err.message || 'Search failed' }));
+        resultsBox.replaceChildren(el('div', { className: 'vw-field-hint', textContent: err.message || t('Search failed') }));
       }
     };
 
@@ -1565,9 +1572,9 @@ export function createChatView() {
         'div',
         { className: 'vw-row' },
         queryInput,
-        el('button', { type: 'submit', className: 'vw-btn vw-btn-primary', textContent: 'Search' }),
+        el('button', { type: 'submit', className: 'vw-btn vw-btn-primary', textContent: t('Search') }),
       ),
-      el('label', { className: 'vw-toggle' }, scopeCheck, 'Limit to active character'),
+      el('label', { className: 'vw-toggle' }, scopeCheck, t('Limit to active character')),
       resultsBox,
     );
     form.addEventListener('submit', (ev) => {
@@ -1575,9 +1582,9 @@ export function createChatView() {
       runSearch();
     });
 
-    const closeBtn = el('button', { type: 'button', className: 'vw-btn', textContent: 'Close' });
+    const closeBtn = el('button', { type: 'button', className: 'vw-btn', textContent: t('Close') });
     const modal = openModal({
-      title: 'Full-Text Chat Search',
+      title: t('Full-Text Chat Search'),
       body: form,
       footer: [closeBtn],
       large: true,

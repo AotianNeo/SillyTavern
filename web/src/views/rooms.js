@@ -19,6 +19,7 @@ import {
 } from '../state.js';
 import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../markdown.js';
 import { normalizeEngineStatus } from './presets.js';
+import { t } from '../i18n.js';
 
 const DEFAULT_AGENT_COLORS = [
   '#00F0FF',
@@ -31,32 +32,43 @@ const DEFAULT_AGENT_COLORS = [
   '#34D399',
 ];
 
-const ORCHESTRATION_MODES = [
-  { value: 'round_robin', label: 'Round Robin' },
-  { value: 'natural', label: 'Natural (@mention + talkativeness)' },
-  { value: 'autonomous', label: 'Autonomous (Multi-round debate)' },
-  { value: 'manual', label: 'Manual (Ask Next / @mention only)' },
-];
+function getOrchestrationModes() {
+  return [
+    { value: 'round_robin', label: t('Round Robin'), shortLabel: t('Round Robin') },
+    { value: 'natural', label: t('Natural (@mention + talkativeness)'), shortLabel: t('Natural') },
+    { value: 'autonomous', label: t('Autonomous (Multi-round debate)'), shortLabel: t('Autonomous') },
+    { value: 'manual', label: t('Manual (Ask Next / @mention only)'), shortLabel: t('Manual') },
+  ];
+}
 
-const AGENT_DRIVERS = [
-  { value: 'codex', label: 'codex (Codex CLI)', engine: 'codex' },
-  { value: 'claude', label: 'claude (Claude Code CLI)', engine: 'claude' },
-  { value: 'grok', label: 'grok (Grok CLI)', engine: 'grok' },
-  { value: 'agy', label: 'agy (Antigravity CLI)', engine: 'agy' },
-  { value: 'llm', label: 'llm (Preset-routed CLI engine)', engine: null },
-];
+function getShortModeLabel(mode) {
+  const found = getOrchestrationModes().find((m) => m.value === mode);
+  return found ? found.shortLabel : String(mode || '').replace('_', ' ');
+}
 
-const LLM_PROVIDER_CHOICES = [
-  { value: '', label: '(Default active provider)' },
-  { value: 'openai', label: 'openai (via codex CLI)' },
-  { value: 'anthropic', label: 'anthropic (via claude CLI)' },
-  { value: 'grok-cli', label: 'grok-cli (via grok CLI)' },
-  { value: 'agy-cli', label: 'agy-cli (via agy CLI)' },
-  { value: 'openrouter', label: 'openrouter (via codex CLI)' },
-  { value: 'deepseek', label: 'deepseek (via codex CLI)' },
-  { value: 'ollama', label: 'ollama (via codex CLI)' },
-  { value: 'custom', label: 'custom (via codex CLI)' },
-];
+function getAgentDrivers() {
+  return [
+    { value: 'codex', label: t('codex (Codex CLI)'), engine: 'codex' },
+    { value: 'claude', label: t('claude (Claude Code CLI)'), engine: 'claude' },
+    { value: 'grok', label: t('grok (Grok CLI)'), engine: 'grok' },
+    { value: 'agy', label: t('agy (Antigravity CLI)'), engine: 'agy' },
+    { value: 'llm', label: t('llm (Preset-routed CLI engine)'), engine: null },
+  ];
+}
+
+function getLlmProviderChoices() {
+  return [
+    { value: '', label: t('(Default active provider)') },
+    { value: 'openai', label: t('openai (via codex CLI)') },
+    { value: 'anthropic', label: t('anthropic (via claude CLI)') },
+    { value: 'grok-cli', label: t('grok-cli (via grok CLI)') },
+    { value: 'agy-cli', label: t('agy-cli (via agy CLI)') },
+    { value: 'openrouter', label: t('openrouter (via codex CLI)') },
+    { value: 'deepseek', label: t('deepseek (via codex CLI)') },
+    { value: 'ollama', label: t('ollama (via codex CLI)') },
+    { value: 'custom', label: t('custom (via codex CLI)') },
+  ];
+}
 
 function unwrapArray(res, ...keys) {
   if (Array.isArray(res)) return res;
@@ -191,13 +203,13 @@ export function createRoomsView() {
   // ============================================================
   // Left Sidebar: Rooms List
   // ============================================================
-  const sidebar = el('aside', { className: 'vw-pane-left vw-arena-sidebar', 'aria-label': 'Multi-agent rooms' });
+  const sidebar = el('aside', { className: 'vw-pane-left vw-arena-sidebar', 'aria-label': t('Multi-agent rooms') });
   const roomListEl = el('div', { className: 'vw-scroll-list' });
 
   const newRoomBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary vw-btn-sm',
-    textContent: '+ New Room',
+    textContent: `+ ${t('New Room')}`,
     onClick: () => startNewRoomDraft(),
   });
 
@@ -205,7 +217,7 @@ export function createRoomsView() {
     type: 'button',
     className: 'vw-btn vw-btn-xs',
     textContent: '↻',
-    title: 'Refresh rooms list',
+    title: t('Refresh rooms list'),
     onClick: () => reloadRooms(activeRoom?.id || null),
   });
 
@@ -213,14 +225,14 @@ export function createRoomsView() {
     el(
       'div',
       { className: 'vw-section-title' },
-      el('span', { textContent: 'Multi-Agent Rooms' }),
+      el('span', { textContent: t('Multi-Agent Rooms') }),
       el('div', { className: 'vw-row' }, refreshRoomsBtn, newRoomBtn),
     ),
   );
   sidebar.appendChild(
     el('div', {
       className: 'vw-field-hint',
-      textContent: 'Mix SillyTavern Characters with codex, claude, grok, and agy CLI drivers.',
+      textContent: t('Mix SillyTavern Characters with codex, claude, grok, and agy CLI drivers.'),
     }),
   );
   sidebar.appendChild(roomListEl);
@@ -228,21 +240,21 @@ export function createRoomsView() {
   // ============================================================
   // Center Stage: Live Multi-Agent Transcript & Composer
   // ============================================================
-  const stage = el('section', { className: 'vw-chat-stage', 'aria-label': 'Multi-agent arena stage' });
+  const stage = el('section', { className: 'vw-chat-stage', 'aria-label': t('Multi-agent arena stage') });
 
-  const headerTitle = el('span', { textContent: 'Multi-Agent Arena' });
-  const headerMsgPill = el('span', { className: 'vw-pill vw-pill-cyan', textContent: '0 msgs' });
+  const headerTitle = el('span', { textContent: t('Multi-Agent Arena') });
+  const headerMsgPill = el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('${count} msgs', { count: 0 }) });
   const headerStatusPill = el('span', { className: 'vw-pill vw-pill-violet', hidden: true });
-  const headerSubtitle = el('div', { className: 'vw-chat-header-file', textContent: 'Select or create a room to begin' });
+  const headerSubtitle = el('div', { className: 'vw-chat-header-file', textContent: t('Select or create a room to begin') });
 
   const runModeSelect = el('select', {
     className: 'vw-select vw-arena-mini-select',
-    'aria-label': 'Orchestration mode override',
-    title: 'Mode for next run',
+    'aria-label': t('Orchestration mode override'),
+    title: t('Mode for next run'),
   });
-  runModeSelect.appendChild(el('option', { value: '', textContent: 'Room Mode' }));
-  for (const m of ORCHESTRATION_MODES) {
-    runModeSelect.appendChild(el('option', { value: m.value, textContent: m.label.split(' ')[0] + (m.value === 'round_robin' ? ' Robin' : '') }));
+  runModeSelect.appendChild(el('option', { value: '', textContent: t('Room Mode') }));
+  for (const m of getOrchestrationModes()) {
+    runModeSelect.appendChild(el('option', { value: m.value, textContent: m.shortLabel }));
   }
   runModeSelect.addEventListener('change', () => {
     modeOverride = runModeSelect.value;
@@ -253,9 +265,9 @@ export function createRoomsView() {
     className: 'vw-input vw-mono vw-arena-rounds-input',
     min: '1',
     max: '20',
-    placeholder: 'Auto',
-    title: 'Rounds count (1–20, blank = mode default)',
-    'aria-label': 'Rounds count',
+    placeholder: t('Auto'),
+    title: t('Rounds count (1–20, blank = mode default)'),
+    'aria-label': t('Rounds count'),
   });
   roundsInput.addEventListener('input', () => {
     const val = Number(roundsInput.value);
@@ -265,7 +277,7 @@ export function createRoomsView() {
   const configToggleBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-btn-cyan',
-    textContent: 'Configure Room',
+    textContent: t('Configure Room'),
     onClick: () => {
       configOpen = !configOpen;
       updateConfigPaneVisibility();
@@ -275,14 +287,14 @@ export function createRoomsView() {
   const clearBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm',
-    textContent: 'Clear Chat',
+    textContent: t('Clear Chat'),
     onClick: () => handleClearRoomMessages(),
   });
 
   const headerStopBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-btn-danger',
-    textContent: '■ Stop',
+    textContent: `■ ${t('Stop')}`,
     hidden: true,
     onClick: () => stopRoomRun(),
   });
@@ -300,7 +312,7 @@ export function createRoomsView() {
       'div',
       { className: 'vw-chat-header-meta' },
       runModeSelect,
-      el('label', { className: 'vw-arena-rounds-wrap' }, el('span', { className: 'vw-field-hint', textContent: 'Rounds' }), roundsInput),
+      el('label', { className: 'vw-arena-rounds-wrap' }, el('span', { className: 'vw-field-hint', textContent: t('Rounds') }), roundsInput),
       configToggleBtn,
       clearBtn,
       headerStopBtn,
@@ -318,14 +330,14 @@ export function createRoomsView() {
   const composerInput = el('textarea', {
     className: 'vw-composer-input',
     rows: 1,
-    placeholder: 'Message the room or @mention a specific agent…',
-    'aria-label': 'Room message composer',
+    placeholder: t('Message the room or @mention a specific agent...'),
+    'aria-label': t('Room message composer'),
   });
 
   const sendBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary',
-    textContent: 'Run Room',
+    textContent: t('Run Room'),
     onClick: () => {
       if (running) {
         stopRoomRun();
@@ -338,8 +350,8 @@ export function createRoomsView() {
   const autoStepBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-sm vw-btn-accent',
-    textContent: '▶ Next Round',
-    title: 'Let agents continue the conversation without adding a user message',
+    textContent: `▶ ${t('Next Round')}`,
+    title: t('Let agents continue the conversation without adding a user message'),
     onClick: () => handleRunRoom({ prompt: '' }),
   });
 
@@ -362,10 +374,10 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-row-wrap' },
-          el('label', { className: 'vw-toggle' }, enterCheckbox, 'Enter runs (Shift+Enter newline)'),
+          el('label', { className: 'vw-toggle' }, enterCheckbox, t('Enter runs (Shift+Enter newline)')),
           autoStepBtn,
         ),
-        el('span', { className: 'vw-mono', textContent: 'Zero-truncation stream • Click any agent badge above to Ask Next' }),
+        el('span', { className: 'vw-mono', textContent: t('Zero-truncation stream • Click any agent badge above to Ask Next') }),
       ),
     ),
   );
@@ -452,7 +464,7 @@ export function createRoomsView() {
         }
       }
     } catch (err) {
-      showToast(err.message || 'Failed to load rooms', 'error');
+      showToast(err.message || t('Failed to load rooms'), 'error');
       renderRoomList();
     }
   }
@@ -489,7 +501,7 @@ export function createRoomsView() {
       renderTranscript();
       renderConfigPane();
     } catch (err) {
-      showToast(err.message || 'Failed to load room', 'error');
+      showToast(err.message || t('Failed to load room'), 'error');
     }
   }
 
@@ -512,7 +524,7 @@ export function createRoomsView() {
     if (!draftRoom) return;
     const cleanName = draftRoom.name.trim();
     if (!cleanName) {
-      showToast('Room name is required', 'warn');
+      showToast(t('Room name is required'), 'warn');
       return;
     }
 
@@ -533,7 +545,7 @@ export function createRoomsView() {
     }));
 
     if (agents.length === 0) {
-      showToast('Add at least one agent participant to the room', 'warn');
+      showToast(t('Add at least one agent participant to the room'), 'warn');
       return;
     }
 
@@ -556,10 +568,10 @@ export function createRoomsView() {
       const savedRes = await api.saveRoom(payload);
       const saved = savedRes?.room ? normalizeRoom(savedRes.room) : normalizeRoom(savedRes);
       isNewRoom = false;
-      showToast(`Saved room "${saved.name}"`, 'success');
+      showToast(t('Saved room "${name}"', { name: saved.name }), 'success');
       await reloadRooms(saved.id);
     } catch (err) {
-      showToast(err.message || 'Failed to save room', 'error');
+      showToast(err.message || t('Failed to save room'), 'error');
     }
   }
 
@@ -569,14 +581,14 @@ export function createRoomsView() {
     const body = el(
       'div',
       { className: 'vw-field' },
-      el('div', { textContent: `Permanently delete multi-agent room "${room.name}"?` }),
-      el('label', { className: 'vw-toggle' }, deleteChatChk, 'Also delete saved group chat transcript (.jsonl)'),
+      el('div', { textContent: t('Permanently delete multi-agent room "${name}"?', { name: room.name }) }),
+      el('label', { className: 'vw-toggle' }, deleteChatChk, t('Also delete saved group chat transcript (.jsonl)')),
     );
 
-    const cancelBtn = el('button', { type: 'button', className: 'vw-btn', textContent: 'Cancel' });
-    const delBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-danger', textContent: 'Delete Room' });
+    const cancelBtn = el('button', { type: 'button', className: 'vw-btn', textContent: t('Cancel') });
+    const delBtn = el('button', { type: 'button', className: 'vw-btn vw-btn-danger', textContent: t('Delete Room') });
     const modal = openModal({
-      title: 'Delete Multi-Agent Room',
+      title: t('Delete Multi-Agent Room'),
       body,
       footer: [cancelBtn, delBtn],
     });
@@ -587,7 +599,7 @@ export function createRoomsView() {
       try {
         await api.deleteRoom(room.id, deleteChatChk.checked);
         modal.close();
-        showToast(`Deleted room "${room.name}"`, 'info');
+        showToast(t('Deleted room "${name}"', { name: room.name }), 'info');
         if (store.activeRoomId === room.id) {
           store.activeRoomId = null;
           activeRoom = null;
@@ -597,7 +609,7 @@ export function createRoomsView() {
         await reloadRooms(null);
       } catch (err) {
         delBtn.disabled = false;
-        showToast(err.message || 'Failed to delete room', 'error');
+        showToast(err.message || t('Failed to delete room'), 'error');
       }
     });
   }
@@ -605,13 +617,13 @@ export function createRoomsView() {
   async function handleClearRoomMessages() {
     if (!activeRoom || !activeRoom.id) return;
     if (running) {
-      showToast('Stop the active run before clearing messages', 'warn');
+      showToast(t('Stop the active run before clearing messages'), 'warn');
       return;
     }
     const ok = await showConfirm({
-      title: 'Clear Room Transcript',
-      message: `Clear all messages in "${activeRoom.name}"? Agents and room settings will remain intact.`,
-      confirmText: 'Clear Transcript',
+      title: t('Clear Room Transcript'),
+      message: t('Clear all messages in "${name}"? Agents and room settings will remain intact.', { name: activeRoom.name }),
+      confirmText: t('Clear Transcript'),
       danger: true,
     });
     if (!ok) return;
@@ -620,9 +632,9 @@ export function createRoomsView() {
       roomMessages = [];
       renderStageHeader();
       renderTranscript();
-      showToast('Room transcript cleared', 'info');
+      showToast(t('Room transcript cleared'), 'info');
     } catch (err) {
-      showToast(err.message || 'Failed to clear room messages', 'error');
+      showToast(err.message || t('Failed to clear room messages'), 'error');
     }
   }
 
@@ -660,20 +672,20 @@ export function createRoomsView() {
 
   async function handleRunRoom({ prompt = '', targetAgentId = '', forceRounds = 0 } = {}) {
     if (!activeRoom || !activeRoom.id) {
-      showToast('Save or select a room first', 'warn');
+      showToast(t('Save or select a room first'), 'warn');
       return;
     }
     if (running) return;
 
     const enabled = activeRoom.voidwaifu_agents.filter((a) => a.enabled);
     if (enabled.length === 0) {
-      showToast('Enable at least one agent in this room', 'warn');
+      showToast(t('Enable at least one agent in this room'), 'warn');
       return;
     }
 
     const effectiveMode = modeOverride || activeRoom.mode || 'round_robin';
     if (!targetAgentId && effectiveMode === 'manual' && !prompt.includes('@')) {
-      showToast('Manual mode: click an agent pill to Ask Next, or use @AgentName in your message', 'warn');
+      showToast(t('Manual mode: click an agent pill to Ask Next, or use @AgentName in your message'), 'warn');
       return;
     }
 
@@ -703,7 +715,7 @@ export function createRoomsView() {
     runAbortController = ac;
     running = true;
     store.roomStreaming = true;
-    runStatusText = targetAgentId ? 'Starting targeted turn…' : 'Orchestrating…';
+    runStatusText = targetAgentId ? t('Starting targeted turn...') : t('Orchestrating...');
     emitState('streaming');
     renderStageHeader();
     renderRosterAndMentionBars();
@@ -780,8 +792,8 @@ export function createRoomsView() {
 
           if (type === 'room.started') {
             const totalRounds = data.rounds || 1;
-            const modeLabel = data.mode || effectiveMode;
-            runStatusText = `Running · ${totalRounds} round${totalRounds === 1 ? '' : 's'} (${modeLabel})`;
+            const modeLabel = getShortModeLabel(data.mode || effectiveMode);
+            runStatusText = t('Running · ${rounds} rounds (${mode})', { rounds: totalRounds, mode: modeLabel });
             renderStageHeader();
           } else if (type === 'agent.turn.started') {
             if (activeTurn) finalizeActiveTurn(null);
@@ -791,7 +803,7 @@ export function createRoomsView() {
 
             const agentMeta = findAgentMeta(ev.agent_id, ev.agent_name);
             const agentMsg = {
-              name: ev.agent_name || agentMeta?.name || 'Agent',
+              name: ev.agent_name || agentMeta?.name || t('Agent'),
               is_user: false,
               is_system: false,
               send_date: ev.timestamp || new Date().toISOString(),
@@ -826,7 +838,11 @@ export function createRoomsView() {
               rafId: 0,
             };
 
-            runStatusText = `Round ${ev.round || 1} · ${agentMsg.name} (${agentMsg.driver})`;
+            runStatusText = t('Round ${round} · ${name} (${driver})', {
+              round: ev.round || 1,
+              name: agentMsg.name,
+              driver: agentMsg.driver,
+            });
             renderStageHeader();
           } else if (type === 'agent.delta') {
             if (!activeTurn) return;
@@ -842,19 +858,19 @@ export function createRoomsView() {
             finalizeActiveTurn(null);
             const turnsCount = Array.isArray(data.turns) ? data.turns.length : 0;
             if (turnsCount > 0) {
-              showToast(`Completed ${turnsCount} agent turn${turnsCount === 1 ? '' : 's'}`, 'success');
+              showToast(t('Completed ${count} agent turns', { count: turnsCount }), 'success');
             }
           } else if (type === 'error') {
-            streamErr = data.error || data.message || ev.error || 'Multi-agent execution error';
+            streamErr = data.error || data.message || ev.error || t('Multi-agent execution error');
           }
         },
         ac.signal,
       );
     } catch (err) {
       if (err.name === 'AbortError') {
-        showToast('Room orchestration stopped', 'info');
+        showToast(t('Room orchestration stopped'), 'info');
       } else {
-        streamErr = err.message || 'Multi-agent run failed';
+        streamErr = err.message || t('Multi-agent run failed');
       }
     } finally {
       finalizeActiveTurn(null);
@@ -881,8 +897,8 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'No Arena Rooms Yet' }),
-          el('div', { textContent: 'Click "+ New Room" to assemble a multi-agent squad.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('No Arena Rooms Yet') }),
+          el('div', { textContent: t('Click "+ New Room" to assemble a multi-agent squad.') }),
         ),
       );
       roomListEl.replaceChildren(frag);
@@ -914,15 +930,15 @@ export function createRoomsView() {
           el(
             'div',
             { className: 'vw-row-wrap' },
-            el('span', { className: 'vw-pill', textContent: room.mode.replace('_', ' ') }),
-            el('span', { className: 'vw-field-hint', textContent: `${room.voidwaifu_agents.length} agents` }),
+            el('span', { className: 'vw-pill', textContent: getShortModeLabel(room.mode) }),
+            el('span', { className: 'vw-field-hint', textContent: t('${count} agents', { count: room.voidwaifu_agents.length }) }),
             dots,
           ),
         ),
         el('button', {
           type: 'button',
           className: 'vw-btn vw-btn-xs vw-btn-ghost',
-          title: 'Delete room',
+          title: t('Delete room'),
           textContent: '×',
           onClick: (ev) => {
             ev.stopPropagation();
@@ -938,17 +954,20 @@ export function createRoomsView() {
 
   function renderStageHeader() {
     if (isNewRoom && draftRoom) {
-      headerTitle.textContent = `Draft: ${draftRoom.name || 'New Room'}`;
-      headerSubtitle.textContent = 'Configure participants on the right and click Save Room.';
-      headerMsgPill.textContent = 'draft';
+      headerTitle.textContent = t('Draft: ${name}', { name: draftRoom.name || t('New Room') });
+      headerSubtitle.textContent = t('Configure participants on the right and click Save Room.');
+      headerMsgPill.textContent = t('draft');
     } else if (activeRoom) {
       headerTitle.textContent = activeRoom.name;
-      headerSubtitle.textContent = activeRoom.description || `Mode: ${activeRoom.mode} · Chat ID: ${activeRoom.chat_id || activeRoom.id}`;
-      headerMsgPill.textContent = `${roomMessages.length} msgs`;
+      headerSubtitle.textContent = activeRoom.description || t('Mode: ${mode} · Chat ID: ${id}', {
+        mode: getShortModeLabel(activeRoom.mode),
+        id: activeRoom.chat_id || activeRoom.id,
+      });
+      headerMsgPill.textContent = t('${count} msgs', { count: roomMessages.length });
     } else {
-      headerTitle.textContent = 'Multi-Agent Arena';
-      headerSubtitle.textContent = 'Select or create a multi-agent room to begin.';
-      headerMsgPill.textContent = '0 msgs';
+      headerTitle.textContent = t('Multi-Agent Arena');
+      headerSubtitle.textContent = t('Select or create a multi-agent room to begin.');
+      headerMsgPill.textContent = t('${count} msgs', { count: 0 });
     }
 
     headerStatusPill.hidden = !running || !runStatusText;
@@ -956,11 +975,11 @@ export function createRoomsView() {
 
     headerStopBtn.hidden = !running;
     clearBtn.disabled = running || !activeRoom;
-    sendBtn.textContent = running ? '■ Stop' : 'Run Room';
+    sendBtn.textContent = running ? `■ ${t('Stop')}` : t('Run Room');
     sendBtn.className = running ? 'vw-btn vw-btn-danger' : 'vw-btn vw-btn-primary';
     sendBtn.disabled = !activeRoom && !running;
     autoStepBtn.disabled = running || !activeRoom;
-    configToggleBtn.textContent = configOpen ? 'Hide Config' : 'Configure Room';
+    configToggleBtn.textContent = configOpen ? t('Hide Config') : t('Configure Room');
   }
 
   function renderRosterAndMentionBars() {
@@ -979,8 +998,8 @@ export function createRoomsView() {
     askNextStrip.hidden = false;
     mentionBar.hidden = false;
 
-    rFrag.appendChild(el('span', { className: 'vw-field-label', textContent: 'Ask Next:' }));
-    mFrag.appendChild(el('span', { className: 'vw-field-hint', textContent: 'Insert @mention:' }));
+    rFrag.appendChild(el('span', { className: 'vw-field-label', textContent: t('Ask Next:') }));
+    mFrag.appendChild(el('span', { className: 'vw-field-hint', textContent: t('Insert @mention:') }));
 
     for (const ag of room.voidwaifu_agents) {
       const color = sanitizeColor(ag.color);
@@ -994,8 +1013,8 @@ export function createRoomsView() {
           className: ag.enabled ? 'vw-arena-ask-pill' : 'vw-arena-ask-pill is-disabled',
           disabled: running || !ag.enabled,
           title: ag.enabled
-            ? `Trigger 1 immediate turn from ${ag.name} (${ag.driver})`
-            : `${ag.name} is disabled`,
+            ? t('Trigger 1 immediate turn from ${name} (${driver})', { name: ag.name, driver: ag.driver })
+            : t('${name} is disabled', { name: ag.name }),
           onClick: () => handleRunRoom({ prompt: composerInput.value.trim(), targetAgentId: ag.id, forceRounds: 1 }),
         },
         dot,
@@ -1043,7 +1062,7 @@ export function createRoomsView() {
     if (displayText) {
       frag.appendChild(renderMarkdown(displayText));
     } else if (isStreamingNow) {
-      frag.appendChild(el('span', { className: 'vw-field-hint', textContent: 'Thinking…' }));
+      frag.appendChild(el('span', { className: 'vw-field-hint', textContent: t('Thinking...') }));
     }
 
     if (isStreamingNow) {
@@ -1080,7 +1099,7 @@ export function createRoomsView() {
     if (!isUser && !isSystem && charAvatar) {
       const img = el('img', {
         src: api.getCharacterThumbUrl(charAvatar),
-        alt: msg.name || 'Agent',
+        alt: msg.name || t('Agent'),
         loading: 'lazy',
       });
       img.addEventListener('error', () => {
@@ -1102,7 +1121,7 @@ export function createRoomsView() {
       dot.style.setProperty('--agent-color', color);
       authorRow.appendChild(dot);
     }
-    authorRow.appendChild(el('span', { className: 'vw-msg-author', textContent: msg.name || (isUser ? getUserName() : 'Agent') }));
+    authorRow.appendChild(el('span', { className: 'vw-msg-author', textContent: msg.name || (isUser ? getUserName() : t('Agent')) }));
     if (driver) {
       authorRow.appendChild(el('span', { className: driverPillClass(driver), textContent: driver }));
     }
@@ -1123,14 +1142,14 @@ export function createRoomsView() {
       el('button', {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-ghost',
-        title: 'Copy message text',
-        textContent: 'Copy',
+        title: t('Copy message text'),
+        textContent: t('Copy'),
         onClick: async () => {
           try {
             await navigator.clipboard.writeText(String(msg.mes || ''));
-            showToast('Message copied', 'success');
+            showToast(t('Message copied'), 'success');
           } catch {
-            showToast('Copy failed', 'error');
+            showToast(t('Copy failed'), 'error');
           }
         },
       }),
@@ -1138,7 +1157,7 @@ export function createRoomsView() {
         ? el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-xs vw-btn-ghost vw-mono',
-            title: `Mention @${agentMeta.name}`,
+            title: t('Mention @${name}', { name: agentMeta.name }),
             textContent: '@',
             onClick: () => insertMention(agentMeta.name),
           })
@@ -1149,7 +1168,7 @@ export function createRoomsView() {
     populateRoomMessageBody(bodyEl, msg, isStreamingNow);
 
     const metaParts = [];
-    if (msg.extra?.token_count) metaParts.push(`${msg.extra.token_count} tok`);
+    if (msg.extra?.token_count) metaParts.push(t('${count} tok', { count: msg.extra.token_count }));
     if (msg.extra?.duration_ms) metaParts.push(`${(Number(msg.extra.duration_ms) / 1000).toFixed(2)}s`);
 
     const mainCol = el(
@@ -1173,11 +1192,11 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: isNewRoom ? 'Drafting New Multi-Agent Room' : 'Multi-Agent Arena Ready' }),
+          el('div', { className: 'vw-empty-title', textContent: isNewRoom ? t('Drafting New Multi-Agent Room') : t('Multi-Agent Arena Ready') }),
           el('div', {
             textContent: isNewRoom
-              ? 'Add agents mixing SillyTavern Characters and local CLI drivers (codex, claude, grok, agy) in the right panel, then click Save Room.'
-              : 'Select an existing room on the left or create a new multi-agent arena to watch agents debate and collaborate live.',
+              ? t('Add agents mixing SillyTavern Characters and local CLI drivers (codex, claude, grok, agy) in the right panel, then click Save Room.')
+              : t('Select an existing room on the left or create a new multi-agent arena to watch agents debate and collaborate live.'),
           }),
         ),
       );
@@ -1189,8 +1208,8 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: `${activeRoom.name} is quiet` }),
-          el('div', { textContent: 'Send a prompt below, click ▶ Next Round, or click an agent pill above to trigger a single turn.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('${name} is quiet', { name: activeRoom.name }) }),
+          el('div', { textContent: t('Send a prompt below, click ▶ Next Round, or click an agent pill above to trigger a single turn.') }),
         ),
       );
       return;
@@ -1218,20 +1237,22 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'Room Configuration' }),
-          el('div', { textContent: 'Select a room or create a new one to configure its agents and orchestration rules.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('Room Configuration') }),
+          el('div', { textContent: t('Select a room or create a new one to configure its agents and orchestration rules.') }),
         ),
       );
       return;
     }
 
     const detected = store.engines?.detected || { codex: false, claude: false, grok: false, agy: false };
+    const agentDrivers = getAgentDrivers();
+    const llmChoices = getLlmProviderChoices();
     const frag = document.createDocumentFragment();
 
     const saveBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-primary',
-      textContent: isNewRoom ? 'Create Room' : 'Save Room',
+      textContent: isNewRoom ? t('Create Room') : t('Save Room'),
       onClick: handleSaveRoom,
     });
 
@@ -1239,7 +1260,7 @@ export function createRoomsView() {
       ? el('button', {
           type: 'button',
           className: 'vw-btn vw-btn-sm vw-btn-danger',
-          textContent: 'Delete',
+          textContent: t('Delete'),
           onClick: () => handleDeleteRoom(draftRoom),
         })
       : null;
@@ -1248,7 +1269,7 @@ export function createRoomsView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: isNewRoom ? 'Create Room' : 'Room Settings' }),
+        el('span', { textContent: isNewRoom ? t('Create Room') : t('Room Settings') }),
         el('div', { className: 'vw-row' }, delBtn, saveBtn),
       ),
     );
@@ -1257,7 +1278,7 @@ export function createRoomsView() {
       type: 'text',
       className: 'vw-input',
       value: draftRoom.name,
-      placeholder: 'e.g. Red Team vs Blue Team',
+      placeholder: t('e.g. Red Team vs Blue Team'),
     });
     nameIn.addEventListener('input', () => {
       draftRoom.name = nameIn.value;
@@ -1268,14 +1289,14 @@ export function createRoomsView() {
       className: 'vw-textarea',
       rows: 2,
       value: draftRoom.description,
-      placeholder: 'Shared topic, briefing, or debate premise…',
+      placeholder: t('Shared topic, briefing, or debate premise...'),
     });
     descIn.addEventListener('input', () => {
       draftRoom.description = descIn.value;
     });
 
     const modeSel = el('select', { className: 'vw-select' });
-    for (const m of ORCHESTRATION_MODES) {
+    for (const m of getOrchestrationModes()) {
       const opt = el('option', { value: m.value, textContent: m.label });
       if (m.value === draftRoom.mode) opt.selected = true;
       modeSel.appendChild(opt);
@@ -1304,7 +1325,7 @@ export function createRoomsView() {
     // Shared World Info Lorebooks checkboxes
     const worldsWrap = el('div', { className: 'vw-row-wrap' });
     if (store.worlds.length === 0) {
-      worldsWrap.appendChild(el('span', { className: 'vw-field-hint', textContent: 'No World Info books available.' }));
+      worldsWrap.appendChild(el('span', { className: 'vw-field-hint', textContent: t('No World Info books available.') }));
     } else {
       for (const wName of store.worlds) {
         const wChk = el('input', { type: 'checkbox', checked: draftRoom.worlds.includes(wName) });
@@ -1322,16 +1343,16 @@ export function createRoomsView() {
       el(
         'div',
         { className: 'vw-card vw-field' },
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Room Name' }), nameIn),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Topic / Scenario' }), descIn),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Room Name') }), nameIn),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Topic / Scenario') }), descIn),
         el(
           'div',
           { className: 'vw-grid-2' },
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Mode' }), modeSel),
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Max Auto Rounds' }), maxRoundsIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Mode') }), modeSel),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Max Auto Rounds') }), maxRoundsIn),
         ),
-        el('label', { className: 'vw-toggle' }, allowSelfChk, 'Allow consecutive self-replies'),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Shared World Info Books' }), worldsWrap),
+        el('label', { className: 'vw-toggle' }, allowSelfChk, t('Allow consecutive self-replies')),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Shared World Info Books') }), worldsWrap),
       ),
     );
 
@@ -1339,13 +1360,13 @@ export function createRoomsView() {
     const addAgentBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
-      textContent: '+ Add Agent',
+      textContent: `+ ${t('Add Agent')}`,
       onClick: () => {
         const idx = draftRoom.voidwaifu_agents.length;
         draftRoom.voidwaifu_agents.push({
           id: `agent_${Date.now()}_${idx + 1}`,
           name: `Agent ${idx + 1}`,
-          driver: AGENT_DRIVERS[idx % 4].value,
+          driver: agentDrivers[idx % 4].value,
           character: '',
           system_prompt: '',
           provider: '',
@@ -1365,7 +1386,7 @@ export function createRoomsView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: `Participants (${draftRoom.voidwaifu_agents.length})` }),
+        el('span', { textContent: t('Participants (${count})', { count: draftRoom.voidwaifu_agents.length }) }),
         addAgentBtn,
       ),
     );
@@ -1383,8 +1404,8 @@ export function createRoomsView() {
         type: 'color',
         className: 'vw-color-input',
         value: sanitizeColor(ag.color),
-        title: 'Agent accent color',
-        'aria-label': 'Agent accent color',
+        title: t('Agent accent color'),
+        'aria-label': t('Agent accent color'),
       });
       colorIn.addEventListener('input', () => {
         ag.color = sanitizeColor(colorIn.value);
@@ -1395,17 +1416,17 @@ export function createRoomsView() {
         type: 'text',
         className: 'vw-input',
         value: ag.name,
-        placeholder: 'Agent name',
+        placeholder: t('Agent name'),
       });
       agNameIn.addEventListener('input', () => {
         ag.name = agNameIn.value;
       });
 
       const driverSel = el('select', { className: 'vw-select vw-mono' });
-      for (const d of AGENT_DRIVERS) {
+      for (const d of agentDrivers) {
         let suffix = '';
         if (d.engine && store.engines?.loaded) {
-          suffix = detected[d.engine] ? ' ✓' : ' (missing)';
+          suffix = detected[d.engine] ? ' ✓' : ` (${t('missing')})`;
         }
         const opt = el('option', { value: d.value, textContent: `${d.label}${suffix}` });
         if (d.value === ag.driver) opt.selected = true;
@@ -1414,7 +1435,7 @@ export function createRoomsView() {
 
       const providerWrap = el('div', { className: 'vw-field', hidden: ag.driver !== 'llm' });
       const providerSel = el('select', { className: 'vw-select vw-mono' });
-      for (const p of LLM_PROVIDER_CHOICES) {
+      for (const p of llmChoices) {
         const opt = el('option', { value: p.value, textContent: p.label });
         if (p.value === ag.provider) opt.selected = true;
         providerSel.appendChild(opt);
@@ -1422,7 +1443,7 @@ export function createRoomsView() {
       providerSel.addEventListener('change', () => {
         ag.provider = providerSel.value;
       });
-      providerWrap.appendChild(el('label', { className: 'vw-field-label', textContent: 'LLM Route Provider' }));
+      providerWrap.appendChild(el('label', { className: 'vw-field-label', textContent: t('LLM Route Provider') }));
       providerWrap.appendChild(providerSel);
 
       driverSel.addEventListener('change', () => {
@@ -1431,7 +1452,7 @@ export function createRoomsView() {
       });
 
       const charSel = el('select', { className: 'vw-select' });
-      charSel.appendChild(el('option', { value: '', textContent: '(None — Pure Agent Persona)' }));
+      charSel.appendChild(el('option', { value: '', textContent: t('(None — Pure Agent Persona)') }));
       for (const ch of store.characters) {
         const opt = el('option', { value: ch.avatar, textContent: ch.name || ch.avatar });
         if (ch.avatar === ag.character) opt.selected = true;
@@ -1452,14 +1473,14 @@ export function createRoomsView() {
         type: 'text',
         className: 'vw-input vw-mono',
         value: ag.model,
-        placeholder: 'Optional model override',
+        placeholder: t('Optional model override'),
       });
       modelIn.addEventListener('input', () => {
         ag.model = modelIn.value;
       });
 
       const presetSel = el('select', { className: 'vw-select' });
-      presetSel.appendChild(el('option', { value: '', textContent: '(Default Preset)' }));
+      presetSel.appendChild(el('option', { value: '', textContent: t('(Default Preset)') }));
       for (const pName of store.presets) {
         const opt = el('option', { value: pName, textContent: pName });
         if (pName === ag.preset) opt.selected = true;
@@ -1486,7 +1507,7 @@ export function createRoomsView() {
         className: 'vw-textarea',
         rows: 3,
         value: ag.system_prompt,
-        placeholder: 'Role instructions, persona voice, or debate stance…',
+        placeholder: t('Role instructions, persona voice, or debate stance...'),
       });
       sysPromptIn.addEventListener('input', () => {
         ag.system_prompt = sysPromptIn.value;
@@ -1520,7 +1541,7 @@ export function createRoomsView() {
         type: 'button',
         className: 'vw-btn vw-btn-xs vw-btn-danger',
         textContent: '×',
-        title: 'Remove participant',
+        title: t('Remove participant'),
         onClick: () => {
           draftRoom.voidwaifu_agents.splice(idx, 1);
           renderConfigPane();
@@ -1539,27 +1560,27 @@ export function createRoomsView() {
         el(
           'div',
           { className: 'vw-grid-2' },
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Display Name' }), agNameIn),
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'CLI Driver' }), driverSel),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Display Name') }), agNameIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('CLI Driver') }), driverSel),
         ),
       );
       card.appendChild(providerWrap);
       card.appendChild(
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'SillyTavern Character Card' }), charSel),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('SillyTavern Character Card') }), charSel),
       );
       card.appendChild(
         el(
           'div',
           { className: 'vw-grid-2' },
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Model Override' }), modelIn),
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Talkativeness' }), talkIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Model Override') }), modelIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Talkativeness') }), talkIn),
         ),
       );
       card.appendChild(
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'OpenAI Preset' }), presetSel),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('OpenAI Preset') }), presetSel),
       );
       card.appendChild(
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'System Prompt / Role' }), sysPromptIn),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('System Prompt / Role') }), sysPromptIn),
       );
 
       frag.appendChild(card);

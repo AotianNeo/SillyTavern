@@ -3,6 +3,8 @@
  * Pure DOM node construction only; strictly zero secret persistence in browser storage.
  */
 
+import { t } from './i18n.js';
+
 const listeners = new Map();
 
 export const store = {
@@ -150,7 +152,7 @@ export function showToast(message, type = 'info', durationMs = 3400) {
     type: 'button',
     className: 'vw-btn vw-btn-xs vw-btn-ghost',
     textContent: '×',
-    'aria-label': 'Dismiss notification',
+    'aria-label': t('Dismiss notification'),
   });
 
   let removed = false;
@@ -215,7 +217,8 @@ export function openModal(opts) {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-ghost',
       textContent: '×',
-      'aria-label': 'Close modal',
+      title: t('Close'),
+      'aria-label': t('Close'),
       onClick: close,
     }),
   );
@@ -256,16 +259,16 @@ export function showConfirm(opts) {
     const cancelBtn = el('button', {
       type: 'button',
       className: 'vw-btn',
-      textContent: opts.cancelText || 'Cancel',
+      textContent: opts.cancelText || t('Cancel'),
     });
     const okBtn = el('button', {
       type: 'button',
       className: opts.danger ? 'vw-btn vw-btn-danger' : 'vw-btn vw-btn-primary',
-      textContent: opts.confirmText || 'Confirm',
+      textContent: opts.confirmText || t('Confirm'),
     });
 
     const handle = openModal({
-      title: opts.title || 'Confirm Action',
+      title: opts.title || t('Confirm Action'),
       body,
       footer: [cancelBtn, okBtn],
       onClose: () => finish(false),
@@ -314,16 +317,16 @@ export function showPromptModal(opts) {
     const cancelBtn = el('button', {
       type: 'button',
       className: 'vw-btn',
-      textContent: 'Cancel',
+      textContent: opts.cancelText || t('Cancel'),
     });
     const okBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-primary',
-      textContent: opts.confirmText || 'Save',
+      textContent: opts.confirmText || t('OK'),
     });
 
     const handle = openModal({
-      title: opts.title || 'Input',
+      title: opts.title || t('Input'),
       body: form,
       footer: [cancelBtn, okBtn],
       onClose: () => finish(null),

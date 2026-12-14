@@ -16,21 +16,26 @@ import {
   showPromptModal,
   getGlobalActiveWorlds,
 } from '../state.js';
+import { t } from '../i18n.js';
 
-const POSITION_OPTIONS = [
-  { value: 0, label: '0 · Before Char Defs' },
-  { value: 1, label: '1 · After Char Defs' },
-  { value: 2, label: '2 · Top of Author Note' },
-  { value: 3, label: '3 · Bottom of Author Note' },
-  { value: 4, label: '4 · @ Depth in Chat' },
-];
+function getPositionOptions() {
+  return [
+    { value: 0, label: t('0 · Before Char Defs') },
+    { value: 1, label: t('1 · After Char Defs') },
+    { value: 2, label: t('2 · Top of Author Note') },
+    { value: 3, label: t('3 · Bottom of Author Note') },
+    { value: 4, label: t('4 · @ Depth in Chat') },
+  ];
+}
 
-const SELECTIVE_LOGIC_OPTIONS = [
-  { value: 0, label: 'AND ANY (match any secondary key)' },
-  { value: 1, label: 'NOT ALL (exclude if all secondary match)' },
-  { value: 2, label: 'NOT ANY (exclude if any secondary match)' },
-  { value: 3, label: 'AND ALL (must match all secondary keys)' },
-];
+function getSelectiveLogicOptions() {
+  return [
+    { value: 0, label: t('AND ANY (match any secondary key)') },
+    { value: 1, label: t('NOT ALL (exclude if all secondary match)') },
+    { value: 2, label: t('NOT ANY (exclude if any secondary match)') },
+    { value: 3, label: t('AND ALL (must match all secondary keys)') },
+  ];
+}
 
 function unwrapArray(res, ...keys) {
   if (Array.isArray(res)) return res;
@@ -83,15 +88,15 @@ export function createWorldInfoView() {
   const newBookBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary vw-btn-sm',
-    textContent: '+ New Book',
+    textContent: `+ ${t('New Book')}`,
     onClick: () => handleCreateBook(),
   });
 
   leftPane.appendChild(
-    el('div', { className: 'vw-section-title' }, el('span', { textContent: 'World Info Books' }), newBookBtn),
+    el('div', { className: 'vw-section-title' }, el('span', { textContent: t('World Info Books') }), newBookBtn),
   );
   leftPane.appendChild(
-    el('div', { className: 'vw-field-hint', textContent: 'Toggle Active to include globally in chat prompts.' }),
+    el('div', { className: 'vw-field-hint', textContent: t('Toggle Active to include globally in chat prompts.') }),
   );
   leftPane.appendChild(booksListEl);
 
@@ -108,7 +113,7 @@ export function createWorldInfoView() {
   const scanInput = el('textarea', {
     className: 'vw-textarea',
     rows: 6,
-    placeholder: 'Paste sample chat text to test keyword triggering, secondary logic, constant entries, and token budget…',
+    placeholder: t('Paste sample chat text to test keyword triggering, secondary logic, constant entries, and token budget...'),
   });
 
   const scanDepthInput = el('input', { type: 'number', className: 'vw-input', min: 1, max: 100, value: '4' });
@@ -121,30 +126,30 @@ export function createWorldInfoView() {
   const runScanBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-cyan',
-    textContent: '▶ Run Live Scan',
+    textContent: `▶ ${t('Run Live Scan')}`,
     onClick: () => handleRunScan(),
   });
 
   rightPane.appendChild(
-    el('div', { className: 'vw-section-title' }, el('span', { textContent: 'Live Scan Debugger' }), runScanBtn),
+    el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Live Scan Debugger') }), runScanBtn),
   );
   rightPane.appendChild(
-    el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Sample Input Text' }), scanInput),
+    el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Sample Input Text') }), scanInput),
   );
   rightPane.appendChild(
     el(
       'div',
       { className: 'vw-grid-2' },
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Scan Depth' }), scanDepthInput),
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Token Budget' }), scanBudgetInput),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Scan Depth') }), scanDepthInput),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Token Budget') }), scanBudgetInput),
     ),
   );
   rightPane.appendChild(
     el(
       'div',
       { className: 'vw-row-wrap' },
-      el('label', { className: 'vw-toggle' }, scanCaseCheck, 'Case Sensitive'),
-      el('label', { className: 'vw-toggle' }, scanWholeCheck, 'Whole Words'),
+      el('label', { className: 'vw-toggle' }, scanCaseCheck, t('Case Sensitive')),
+      el('label', { className: 'vw-toggle' }, scanWholeCheck, t('Whole Words')),
     ),
   );
   rightPane.appendChild(scanResultsEl);
@@ -168,7 +173,7 @@ export function createWorldInfoView() {
         renderBookList();
       }
     } catch (err) {
-      showToast(err.message || 'Failed to list World Info books', 'error');
+      showToast(err.message || t('Failed to list World Info books'), 'error');
     }
   }
 
@@ -189,7 +194,7 @@ export function createWorldInfoView() {
       store.activeWorldData = bookData;
       renderEntriesPane();
     } catch (err) {
-      showToast(err.message || 'Failed to load lorebook', 'error');
+      showToast(err.message || t('Failed to load lorebook'), 'error');
     }
   }
 
@@ -215,49 +220,54 @@ export function createWorldInfoView() {
       }
       emitState('settings');
       renderBookList();
-      showToast(enabled ? `Activated "${name}" globally` : `Deactivated "${name}"`, 'info');
+      showToast(
+        enabled
+          ? t('Activated "${name}" globally', { name })
+          : t('Deactivated "${name}"', { name }),
+        'info',
+      );
     } catch (err) {
-      showToast(err.message || 'Failed to update active World Info', 'error');
+      showToast(err.message || t('Failed to update active World Info'), 'error');
     }
   }
 
   async function handleCreateBook() {
     const name = await showPromptModal({
-      title: 'Create World Info Book',
-      label: 'Lorebook name',
-      placeholder: 'e.g. Eldoria_Lore',
-      confirmText: 'Create',
+      title: t('Create World Info Book'),
+      label: t('Lorebook name'),
+      placeholder: t('e.g. Eldoria_Lore'),
+      confirmText: t('Create'),
     });
     if (!name) return;
     const clean = name.replace(/\.json$/i, '').trim();
     if (!clean) return;
     try {
       await api.saveWorld(clean, { entries: {} });
-      showToast(`Created lorebook "${clean}"`, 'success');
+      showToast(t('Created lorebook "${name}"', { name: clean }), 'success');
       await reloadWorldsList(clean);
     } catch (err) {
-      showToast(err.message || 'Failed to create lorebook', 'error');
+      showToast(err.message || t('Failed to create lorebook'), 'error');
     }
   }
 
   async function handleDeleteBook() {
     if (!selectedBook) return;
     const ok = await showConfirm({
-      title: 'Delete Lorebook',
-      message: `Permanently delete World Info book "${selectedBook}"?`,
-      confirmText: 'Delete Book',
+      title: t('Delete Lorebook'),
+      message: t('Permanently delete World Info book "${name}"?', { name: selectedBook }),
+      confirmText: t('Delete Book'),
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deleteWorld(selectedBook);
-      showToast(`Deleted "${selectedBook}"`, 'info');
+      showToast(t('Deleted "${name}"', { name: selectedBook }), 'info');
       selectedBook = null;
       bookData = null;
       await reloadWorldsList(null);
       renderEntriesPane();
     } catch (err) {
-      showToast(err.message || 'Failed to delete lorebook', 'error');
+      showToast(err.message || t('Failed to delete lorebook'), 'error');
     }
   }
 
@@ -265,9 +275,9 @@ export function createWorldInfoView() {
     if (!selectedBook || !bookData) return;
     try {
       await api.saveWorld(selectedBook, bookData);
-      showToast(`Saved "${selectedBook}"`, 'success');
+      showToast(t('Saved "${name}"', { name: selectedBook }), 'success');
     } catch (err) {
-      showToast(err.message || 'Failed to save lorebook', 'error');
+      showToast(err.message || t('Failed to save lorebook'), 'error');
     }
   }
 
@@ -279,7 +289,7 @@ export function createWorldInfoView() {
       uid: maxUid + 1,
       key: [],
       keysecondary: [],
-      comment: `Entry #${maxUid + 2}`,
+      comment: t('Entry #${num}', { num: maxUid + 2 }),
       content: '',
       constant: false,
       selective: true,
@@ -299,7 +309,7 @@ export function createWorldInfoView() {
   async function handleRunScan() {
     const sample = scanInput.value.trim();
     if (!sample && !selectedBook) {
-      showToast('Enter sample text or select a lorebook', 'warn');
+      showToast(t('Enter sample text or select a lorebook'), 'warn');
       return;
     }
 
@@ -326,9 +336,9 @@ export function createWorldInfoView() {
       matchedUids = new Set(matches.map((m) => Number(m.uid)));
       renderScanResults();
       renderEntriesPane();
-      showToast(`Scan matched ${matches.length} entr${matches.length === 1 ? 'y' : 'ies'}`, 'success');
+      showToast(t('Scan matched ${count} entries', { count: matches.length }), 'success');
     } catch (err) {
-      showToast(err.message || 'World Info scan failed', 'error');
+      showToast(err.message || t('World Info scan failed'), 'error');
     }
   }
 
@@ -340,7 +350,7 @@ export function createWorldInfoView() {
     const globalActive = new Set(getGlobalActiveWorlds());
 
     if (store.worlds.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No World Info books yet.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No World Info books yet.') }));
       booksListEl.replaceChildren(frag);
       return;
     }
@@ -352,7 +362,7 @@ export function createWorldInfoView() {
       const activeCheck = el('input', {
         type: 'checkbox',
         checked: isGlobal,
-        title: 'Toggle global active status',
+        title: t('Toggle global active status'),
       });
       activeCheck.addEventListener('click', (ev) => ev.stopPropagation());
       activeCheck.addEventListener('change', () => toggleGlobalActive(name, activeCheck.checked));
@@ -372,7 +382,7 @@ export function createWorldInfoView() {
             textContent: name,
           }),
         ),
-        isGlobal ? el('span', { className: 'vw-pill vw-pill-green', textContent: 'ACTIVE' }) : null,
+        isGlobal ? el('span', { className: 'vw-pill vw-pill-green', textContent: t('ACTIVE') }) : null,
       );
       frag.appendChild(item);
     }
@@ -386,8 +396,8 @@ export function createWorldInfoView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'World Info Lorebooks' }),
-          el('div', { textContent: 'Select or create a World Info book to edit keyword-triggered lore entries.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('World Info Lorebooks') }),
+          el('div', { textContent: t('Select or create a World Info book to edit keyword-triggered lore entries.') }),
         ),
       );
       return;
@@ -405,7 +415,7 @@ export function createWorldInfoView() {
     const filterInput = el('input', {
       type: 'search',
       className: 'vw-input',
-      placeholder: 'Filter entries by title, keyword, or content…',
+      placeholder: t('Filter entries by title, keyword, or content...'),
       value: entryFilter,
     });
     filterInput.addEventListener('input', () => {
@@ -417,26 +427,26 @@ export function createWorldInfoView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: `${selectedBook} (${entries.length} entries)` }),
+        el('span', { textContent: t('${name} (${count} entries)', { name: selectedBook, count: entries.length }) }),
         el(
           'div',
           { className: 'vw-row-wrap' },
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-cyan',
-            textContent: '+ Add Entry',
+            textContent: `+ ${t('Add Entry')}`,
             onClick: handleAddEntry,
           }),
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-primary',
-            textContent: 'Save Book',
+            textContent: t('Save Book'),
             onClick: handleSaveBook,
           }),
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-danger',
-            textContent: 'Delete Book',
+            textContent: t('Delete Book'),
             onClick: handleDeleteBook,
           }),
         ),
@@ -461,7 +471,7 @@ export function createWorldInfoView() {
 
     const frag = document.createDocumentFragment();
     if (entries.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No entries match the current filter.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No entries match the current filter.') }));
       container.replaceChildren(frag);
       return;
     }
@@ -495,7 +505,7 @@ export function createWorldInfoView() {
       type: 'text',
       className: 'vw-input',
       value: String(entry.comment || ''),
-      placeholder: 'Entry title / memo',
+      placeholder: t('Entry title / memo'),
     });
     commentInput.addEventListener('input', () => {
       entry.comment = commentInput.value;
@@ -505,7 +515,7 @@ export function createWorldInfoView() {
       type: 'text',
       className: 'vw-input vw-mono',
       value: Array.isArray(entry.key) ? entry.key.join(', ') : '',
-      placeholder: 'Primary keys: dragon, eldoria, /regex/i',
+      placeholder: t('Primary keys: dragon, eldoria, /regex/i'),
     });
     keysInput.addEventListener('input', () => {
       entry.key = parseKeyList(keysInput.value);
@@ -515,14 +525,14 @@ export function createWorldInfoView() {
       type: 'text',
       className: 'vw-input vw-mono',
       value: Array.isArray(entry.keysecondary) ? entry.keysecondary.join(', ') : '',
-      placeholder: 'Optional secondary filter keys',
+      placeholder: t('Optional secondary filter keys'),
     });
     secKeysInput.addEventListener('input', () => {
       entry.keysecondary = parseKeyList(secKeysInput.value);
     });
 
     const logicSelect = el('select', { className: 'vw-select' });
-    for (const opt of SELECTIVE_LOGIC_OPTIONS) {
+    for (const opt of getSelectiveLogicOptions()) {
       const optEl = el('option', { value: String(opt.value), textContent: opt.label });
       if (Number(entry.selectiveLogic ?? 0) === opt.value) optEl.selected = true;
       logicSelect.appendChild(optEl);
@@ -533,7 +543,7 @@ export function createWorldInfoView() {
     });
 
     const posSelect = el('select', { className: 'vw-select' });
-    for (const opt of POSITION_OPTIONS) {
+    for (const opt of getPositionOptions()) {
       const optEl = el('option', { value: String(opt.value), textContent: opt.label });
       if (Number(entry.position ?? 0) === opt.value) optEl.selected = true;
       posSelect.appendChild(optEl);
@@ -568,7 +578,7 @@ export function createWorldInfoView() {
       className: 'vw-textarea',
       rows: 4,
       value: String(entry.content || ''),
-      placeholder: 'Lore text injected when entry activates…',
+      placeholder: t('Lore text injected when entry activates...'),
     });
     contentArea.addEventListener('input', () => {
       entry.content = contentArea.value;
@@ -577,12 +587,12 @@ export function createWorldInfoView() {
     const deleteEntryBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-danger',
-      textContent: 'Delete',
+      textContent: t('Delete'),
       onClick: async () => {
         const ok = await showConfirm({
-          title: 'Delete Entry',
-          message: `Remove lore entry "${entry.comment || `#${entry.uid}`}"?`,
-          confirmText: 'Remove',
+          title: t('Delete Entry'),
+          message: t('Remove lore entry "${name}"?', { name: entry.comment || `#${entry.uid}` }),
+          confirmText: t('Remove'),
           danger: true,
         });
         if (!ok) return;
@@ -598,10 +608,10 @@ export function createWorldInfoView() {
       el(
         'div',
         { className: 'vw-row-wrap' },
-        el('label', { className: 'vw-toggle' }, enabledCheck, 'Enabled'),
-        el('label', { className: 'vw-toggle' }, constantCheck, 'Constant'),
+        el('label', { className: 'vw-toggle' }, enabledCheck, t('Enabled')),
+        el('label', { className: 'vw-toggle' }, constantCheck, t('Constant')),
         el('span', { className: 'vw-pill', textContent: `UID ${entry.uid}` }),
-        isMatched ? el('span', { className: 'vw-pill vw-pill-cyan', textContent: 'MATCHED' }) : null,
+        isMatched ? el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('MATCHED') }) : null,
       ),
       deleteEntryBtn,
     );
@@ -611,29 +621,29 @@ export function createWorldInfoView() {
       el(
         'div',
         { className: 'vw-grid-2' },
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Title / Memo' }), commentInput),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Primary Keys' }), keysInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Title / Memo') }), commentInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Primary Keys') }), keysInput),
       ),
     );
     card.appendChild(
       el(
         'div',
         { className: 'vw-grid-2' },
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Secondary Keys' }), secKeysInput),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Selective Logic' }), logicSelect),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Secondary Keys') }), secKeysInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Selective Logic') }), logicSelect),
       ),
     );
     card.appendChild(
       el(
         'div',
         { className: 'vw-grid-3' },
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Position' }), posSelect),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Depth (@D)' }), depthInput),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Order (Priority)' }), orderInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Position') }), posSelect),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Depth (@D)') }), depthInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Order (Priority)') }), orderInput),
       ),
     );
     card.appendChild(
-      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Content' }), contentArea),
+      el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Content') }), contentArea),
     );
 
     return card;
@@ -645,7 +655,7 @@ export function createWorldInfoView() {
       frag.appendChild(
         el('div', {
           className: 'vw-field-hint',
-          textContent: 'Click Run Live Scan to inspect matched entries, trigger keywords, and token cost.',
+          textContent: t('Click Run Live Scan to inspect matched entries, trigger keywords, and token cost.'),
         }),
       );
       scanResultsEl.replaceChildren(frag);
@@ -656,16 +666,16 @@ export function createWorldInfoView() {
       el(
         'div',
         { className: 'vw-row-wrap' },
-        el('span', { className: 'vw-pill vw-pill-cyan', textContent: `Matched: ${lastScanResult.matches.length}` }),
+        el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('Matched: ${count}', { count: lastScanResult.matches.length }) }),
         el('span', {
           className: 'vw-pill vw-pill-magenta',
-          textContent: `Tokens: ${lastScanResult.totalTokens} / ${lastScanResult.budget}`,
+          textContent: t('Tokens: ${used} / ${budget}', { used: lastScanResult.totalTokens, budget: lastScanResult.budget }),
         }),
       ),
     );
 
     if (lastScanResult.matches.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No entries triggered for this input.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No entries triggered for this input.') }));
     } else {
       for (const hit of lastScanResult.matches) {
         frag.appendChild(
@@ -675,17 +685,22 @@ export function createWorldInfoView() {
             el(
               'div',
               { className: 'vw-row-wrap', style: { 'justify-content': 'space-between' } },
-              el('strong', { textContent: hit.comment || `Entry #${hit.uid}` }),
-              el('span', { className: 'vw-pill vw-pill-violet', textContent: `${hit.tokens ?? 0} tok` }),
+              el('strong', { textContent: hit.comment || t('Entry #${num}', { num: hit.uid }) }),
+              el('span', { className: 'vw-pill vw-pill-violet', textContent: t('${count} tok', { count: hit.tokens ?? 0 }) }),
             ),
             el(
               'div',
               { className: 'vw-row-wrap' },
               el('span', {
                 className: 'vw-pill vw-pill-green',
-                textContent: hit.constant ? 'CONSTANT' : `Key: ${hit.matched_key || hit.keyword || 'matched'}`,
+                textContent: hit.constant
+                  ? t('CONSTANT')
+                  : t('Key: ${key}', { key: hit.matched_key || hit.keyword || t('matched') }),
               }),
-              el('span', { className: 'vw-field-hint', textContent: `pos ${hit.position ?? 0} · order ${hit.order ?? 100}` }),
+              el('span', {
+                className: 'vw-field-hint',
+                textContent: t('pos ${pos} · order ${order}', { pos: hit.position ?? 0, order: hit.order ?? 100 }),
+              }),
             ),
             el('div', { className: 'vw-field-hint', textContent: String(hit.content || '').slice(0, 140) }),
           ),

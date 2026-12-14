@@ -1580,7 +1580,7 @@ func (s *Server) initStaticCache() {
 func buildStaticAsset(embedPath string, data []byte) *staticAsset {
 	ct := contentTypeForPath(embedPath)
 	cacheCtrl := "public, max-age=3600"
-	if embedPath == "dist/index.html" || embedPath == "dist/app.css" || embedPath == "dist/app.js" {
+	if embedPath == "dist/index.html" || embedPath == "dist/app.css" || embedPath == "dist/app.js" || strings.HasPrefix(embedPath, "assets/locales/") {
 		cacheCtrl = "no-cache"
 	}
 

@@ -13,6 +13,7 @@ import {
   showToast,
   showConfirm,
 } from '../state.js';
+import { t } from '../i18n.js';
 
 function sanitizeDashboardUrl(rawUrl, port) {
   const safePort = Number(port) > 0 && Number(port) < 65536 ? Number(port) : 8787;
@@ -91,9 +92,9 @@ export function createPocketAgentView() {
     className: 'vw-textarea vw-mono vw-pa-yaml-editor',
     rows: 22,
     spellcheck: false,
-    placeholder: '# PocketAgent YAML configuration (~/.pocketagent/config.yaml)\n# Click "Init Config" to scaffold defaults if not yet initialized.',
+    placeholder: t('# PocketAgent YAML configuration (~/.pocketagent/config.yaml)\n# Click "Init Config" to scaffold defaults if not yet initialized.'),
   });
-  const dirtyBadge = el('span', { className: 'vw-pill vw-pill-warn', textContent: 'UNSAVED', hidden: true });
+  const dirtyBadge = el('span', { className: 'vw-pill vw-pill-warn', textContent: t('UNSAVED'), hidden: true });
   const configMetaEl = el('div', { className: 'vw-field-hint' });
 
   yamlTextarea.addEventListener('input', () => {
@@ -103,7 +104,7 @@ export function createPocketAgentView() {
   });
 
   // Persistent Log Viewer pre element
-  const logsPre = el('pre', { className: 'vw-pa-log-console vw-mono', textContent: 'Loading PocketAgent logs…' });
+  const logsPre = el('pre', { className: 'vw-pa-log-console vw-mono', textContent: t('Loading PocketAgent logs...') });
 
   // ============================================================
   // Data Fetching & Operations
@@ -115,9 +116,9 @@ export function createPocketAgentView() {
       store.pocketAgentStatus = status;
       emitState('pocketagent');
       renderHeaderAndStatus();
-      if (!silent) showToast('PocketAgent status refreshed', 'success');
+      if (!silent) showToast(t('PocketAgent status refreshed'), 'success');
     } catch (err) {
-      if (!silent) showToast(err.message || 'Failed to read PocketAgent status', 'error');
+      if (!silent) showToast(err.message || t('Failed to read PocketAgent status'), 'error');
       renderHeaderAndStatus();
     }
   }
@@ -131,9 +132,9 @@ export function createPocketAgentView() {
       yamlTextarea.value = configContent;
       configDirty = false;
       dirtyBadge.hidden = true;
-      configMetaEl.textContent = configPath ? `Path: ${configPath}` : 'YAML Configuration';
+      configMetaEl.textContent = configPath ? t('Path: ${path}', { path: configPath }) : t('YAML Configuration');
     } catch (err) {
-      configMetaEl.textContent = err.message || 'Config not initialized yet — click Init Config.';
+      configMetaEl.textContent = err.message || t('Config not initialized yet — click Init Config.');
     }
   }
 
@@ -141,15 +142,15 @@ export function createPocketAgentView() {
     try {
       const res = await api.getPocketAgentLogs(logLinesLimit);
       logsText = extractLogsText(res);
-      logsPre.textContent = logsText || '(No logs captured yet. Start the PocketAgent gateway to stream logs.)';
+      logsPre.textContent = logsText || t('(No logs captured yet. Start the PocketAgent gateway to stream logs.)');
       if (autoScrollLogs) {
         logsPre.scrollTop = logsPre.scrollHeight;
       }
-      if (!silent) showToast('Logs refreshed', 'info');
+      if (!silent) showToast(t('Logs refreshed'), 'info');
     } catch (err) {
-      if (!silent) showToast(err.message || 'Failed to fetch logs', 'error');
+      if (!silent) showToast(err.message || t('Failed to fetch logs'), 'error');
       if (!logsText) {
-        logsPre.textContent = err.message || 'Unable to load logs.';
+        logsPre.textContent = err.message || t('Unable to load logs.');
       }
     }
   }
@@ -159,10 +160,10 @@ export function createPocketAgentView() {
     renderHeaderAndStatus();
     try {
       await api.startPocketAgent();
-      showToast('PocketAgent gateway started', 'success');
+      showToast(t('PocketAgent gateway started'), 'success');
       await Promise.all([loadStatus(true), loadLogs(true)]);
     } catch (err) {
-      showToast(err.message || 'Failed to start PocketAgent', 'error', 5000);
+      showToast(err.message || t('Failed to start PocketAgent'), 'error', 5000);
     } finally {
       busy = false;
       renderHeaderAndStatus();
@@ -174,10 +175,10 @@ export function createPocketAgentView() {
     renderHeaderAndStatus();
     try {
       await api.stopPocketAgent();
-      showToast('PocketAgent gateway stopped', 'info');
+      showToast(t('PocketAgent gateway stopped'), 'info');
       await Promise.all([loadStatus(true), loadLogs(true)]);
     } catch (err) {
-      showToast(err.message || 'Failed to stop PocketAgent', 'error', 5000);
+      showToast(err.message || t('Failed to stop PocketAgent'), 'error', 5000);
     } finally {
       busy = false;
       renderHeaderAndStatus();
@@ -187,9 +188,9 @@ export function createPocketAgentView() {
   async function handleInitConfig() {
     if (status?.config_exists || configContent.trim()) {
       const ok = await showConfirm({
-        title: 'Initialize PocketAgent Config',
-        message: 'PocketAgent configuration already exists. Run init anyway? Existing files are preserved unless overwritten by backend defaults.',
-        confirmText: 'Run Init',
+        title: t('Initialize PocketAgent Config'),
+        message: t('PocketAgent configuration already exists. Run init anyway? Existing files are preserved unless overwritten by backend defaults.'),
+        confirmText: t('Run Init'),
       });
       if (!ok) return;
     }
@@ -197,10 +198,10 @@ export function createPocketAgentView() {
     renderHeaderAndStatus();
     try {
       await api.initPocketAgentConfig();
-      showToast('PocketAgent configuration initialized', 'success');
+      showToast(t('PocketAgent configuration initialized'), 'success');
       await Promise.all([loadStatus(true), loadConfig(true)]);
     } catch (err) {
-      showToast(err.message || 'Config initialization failed', 'error', 5000);
+      showToast(err.message || t('Config initialization failed'), 'error', 5000);
     } finally {
       busy = false;
       renderHeaderAndStatus();
@@ -214,10 +215,10 @@ export function createPocketAgentView() {
       await api.savePocketAgentConfig(yamlTextarea.value);
       configDirty = false;
       dirtyBadge.hidden = true;
-      showToast('Saved PocketAgent YAML configuration', 'success');
+      showToast(t('Saved PocketAgent YAML configuration'), 'success');
       await loadStatus(true);
     } catch (err) {
-      showToast(err.message || 'Failed to save PocketAgent config', 'error', 5000);
+      showToast(err.message || t('Failed to save PocketAgent config'), 'error', 5000);
     } finally {
       busy = false;
       renderHeaderAndStatus();
@@ -236,25 +237,25 @@ export function createPocketAgentView() {
     const refreshBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-cyan',
-      textContent: '↻ Refresh',
+      textContent: `↻ ${t('Refresh')}`,
       disabled: busy,
       onClick: () => Promise.all([loadStatus(false), loadLogs(true)]),
     });
 
     topTitleBar.replaceChildren(
-      el('span', { textContent: 'PocketAgent Gateway Bridge (Vendored)' }),
+      el('span', { textContent: t('PocketAgent Gateway Bridge (Vendored)') }),
       refreshBtn,
     );
 
     const runPill = running
-      ? el('span', { className: 'vw-pill vw-pill-green' }, el('span', { className: 'vw-status-dot ok' }), 'RUNNING')
-      : el('span', { className: 'vw-pill' }, el('span', { className: 'vw-status-dot' }), 'STOPPED');
+      ? el('span', { className: 'vw-pill vw-pill-green' }, el('span', { className: 'vw-status-dot ok' }), t('RUNNING'))
+      : el('span', { className: 'vw-pill' }, el('span', { className: 'vw-status-dot' }), t('STOPPED'));
 
     const inPlacePill = inPlace
       ? el('span', {
           className: 'vw-pill vw-pill-cyan',
-          title: 'Active ~/.pocketagent home directory detected for seamless in-place upgrade',
-          textContent: '◈ In-Place Upgrade Detected',
+          title: t('Active ~/.pocketagent home directory detected for seamless in-place upgrade'),
+          textContent: `◈ ${t('In-Place Upgrade Detected')}`,
         })
       : null;
 
@@ -267,7 +268,7 @@ export function createPocketAgentView() {
     const startBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-primary',
-      textContent: '▶ Start',
+      textContent: `▶ ${t('Start')}`,
       disabled: busy || running,
       onClick: handleStart,
     });
@@ -275,7 +276,7 @@ export function createPocketAgentView() {
     const stopBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-danger',
-      textContent: '■ Stop',
+      textContent: `■ ${t('Stop')}`,
       disabled: busy || !running,
       onClick: handleStop,
     });
@@ -283,7 +284,7 @@ export function createPocketAgentView() {
     const initBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-accent',
-      textContent: '⚙ Init Config',
+      textContent: `⚙ ${t('Init Config')}`,
       disabled: busy,
       onClick: handleInitConfig,
     });
@@ -293,20 +294,20 @@ export function createPocketAgentView() {
       href: dashboardHref,
       target: '_blank',
       rel: 'noopener noreferrer',
-      textContent: `↗ Open Dashboard (${dashboardHref.replace(/^https?:\/\//, '').replace(/\/$/, '')})`,
+      textContent: `↗ ${t('Open Dashboard (${host})', { host: dashboardHref.replace(/^https?:\/\//, '').replace(/\/$/, '') })}`,
     });
 
     const metaStrip = el(
       'div',
       { className: 'vw-sync-stat-strip' },
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Home Dir' }), el('span', { className: 'vw-mono', textContent: status?.home_dir || status?.home || '~/.pocketagent' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Config Path' }), el('span', { className: 'vw-mono', textContent: status?.config_path || '~/.pocketagent/config.yaml' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Vendored Engine' }), el('span', { className: 'vw-mono', textContent: status?.vendor_dir || status?.entrypoint || 'vendor/pocketagent' })),
-      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: 'Config Ready' }), el('span', { className: 'vw-mono', textContent: status?.config_exists ? 'YES' : 'NO' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Home Dir') }), el('span', { className: 'vw-mono', textContent: status?.home_dir || status?.home || '~/.pocketagent' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Config Path') }), el('span', { className: 'vw-mono', textContent: status?.config_path || '~/.pocketagent/config.yaml' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Vendored Engine') }), el('span', { className: 'vw-mono', textContent: status?.vendor_dir || status?.entrypoint || 'vendor/pocketagent' })),
+      el('div', { className: 'vw-sync-stat-cell' }, el('span', { className: 'vw-field-label', textContent: t('Config Ready') }), el('span', { className: 'vw-mono', textContent: status?.config_exists ? t('YES') : t('NO') })),
     );
 
     const errBanner = status?.last_error || status?.error
-      ? el('div', { className: 'vw-recovery-warn', textContent: `Gateway error: ${status.last_error || status.error}` })
+      ? el('div', { className: 'vw-recovery-warn', textContent: t('Gateway error: ${error}', { error: status.last_error || status.error }) })
       : null;
 
     statusCard.replaceChildren(
@@ -326,14 +327,14 @@ export function createPocketAgentView() {
     const reloadCfgBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs',
-      textContent: 'Reload',
+      textContent: t('Reload'),
       onClick: () => loadConfig(true),
     });
 
     const saveCfgBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-primary',
-      textContent: 'Save Config',
+      textContent: t('Save Config'),
       onClick: handleSaveConfig,
     });
 
@@ -341,7 +342,7 @@ export function createPocketAgentView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('div', { className: 'vw-row' }, el('span', { textContent: 'Live YAML Configuration' }), dirtyBadge),
+        el('div', { className: 'vw-row' }, el('span', { textContent: t('Live YAML Configuration') }), dirtyBadge),
         el('div', { className: 'vw-row' }, reloadCfgBtn, saveCfgBtn),
       ),
       configMetaEl,
@@ -349,9 +350,9 @@ export function createPocketAgentView() {
     );
 
     // Live Log Viewer Card
-    const linesSelect = el('select', { className: 'vw-select vw-mono vw-pa-lines-select', 'aria-label': 'Log line count' });
+    const linesSelect = el('select', { className: 'vw-select vw-mono vw-pa-lines-select', 'aria-label': t('Log line count') });
     for (const n of [100, 250, 500]) {
-      const opt = el('option', { value: String(n), textContent: `${n} lines` });
+      const opt = el('option', { value: String(n), textContent: t('${count} lines', { count: n }) });
       if (n === logLinesLimit) opt.selected = true;
       linesSelect.appendChild(opt);
     }
@@ -374,20 +375,20 @@ export function createPocketAgentView() {
     const refreshLogsBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
-      textContent: '↻ Logs',
+      textContent: `↻ ${t('Logs')}`,
       onClick: () => loadLogs(false),
     });
 
     const copyLogsBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs',
-      textContent: 'Copy',
+      textContent: t('Copy'),
       onClick: async () => {
         try {
           await navigator.clipboard.writeText(logsPre.textContent || '');
-          showToast('Logs copied to clipboard', 'success');
+          showToast(t('Logs copied to clipboard'), 'success');
         } catch {
-          showToast('Clipboard copy failed', 'error');
+          showToast(t('Clipboard copy failed'), 'error');
         }
       },
     });
@@ -396,14 +397,14 @@ export function createPocketAgentView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: 'Live Gateway Logs' }),
+        el('span', { textContent: t('Live Gateway Logs') }),
         el('div', { className: 'vw-row-wrap' }, linesSelect, refreshLogsBtn, copyLogsBtn),
       ),
       el(
         'div',
         { className: 'vw-row-wrap' },
-        el('label', { className: 'vw-toggle' }, autoRefreshChk, 'Auto-refresh (3s)'),
-        el('label', { className: 'vw-toggle' }, autoScrollChk, 'Follow tail'),
+        el('label', { className: 'vw-toggle' }, autoRefreshChk, t('Auto-refresh (3s)')),
+        el('label', { className: 'vw-toggle' }, autoScrollChk, t('Follow tail')),
       ),
       logsPre,
     );

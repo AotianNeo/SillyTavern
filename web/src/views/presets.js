@@ -19,78 +19,89 @@ import {
   getUserPersona,
   getActivePresetName,
 } from '../state.js';
+import { t } from '../i18n.js';
 
-const CLI_ENGINE_ROUTES = [
-  {
-    engine: 'codex',
-    binary: 'codex',
-    family: 'OpenAI / OpenAI-Compatible',
-    providers: 'openai, codex, openrouter, deepseek, ollama, custom',
-    accentClass: 'vw-pill-cyan',
-  },
-  {
-    engine: 'claude',
-    binary: 'claude',
-    family: 'Anthropic / Claude-Compatible',
-    providers: 'anthropic, claude, claude-cli',
-    accentClass: 'vw-pill-violet',
-  },
-  {
-    engine: 'grok',
-    binary: 'grok',
-    family: 'Grok / xAI',
-    providers: 'grok, grok-cli, xai',
-    accentClass: 'vw-pill-magenta',
-  },
-  {
-    engine: 'agy',
-    binary: 'agy',
-    family: 'Antigravity / Google',
-    providers: 'agy, agy-cli, google, gemini',
-    accentClass: 'vw-pill-green',
-  },
-];
+function getCliEngineRoutes() {
+  return [
+    {
+      engine: 'codex',
+      binary: 'codex',
+      family: t('OpenAI / OpenAI-Compatible'),
+      providers: 'openai, codex, openrouter, deepseek, ollama, custom',
+      accentClass: 'vw-pill-cyan',
+    },
+    {
+      engine: 'claude',
+      binary: 'claude',
+      family: t('Anthropic / Claude-Compatible'),
+      providers: 'anthropic, claude, claude-cli',
+      accentClass: 'vw-pill-violet',
+    },
+    {
+      engine: 'grok',
+      binary: 'grok',
+      family: 'Grok / xAI',
+      providers: 'grok, grok-cli, xai',
+      accentClass: 'vw-pill-magenta',
+    },
+    {
+      engine: 'agy',
+      binary: 'agy',
+      family: 'Antigravity / Google',
+      providers: 'agy, agy-cli, google, gemini',
+      accentClass: 'vw-pill-green',
+    },
+  ];
+}
 
-const PROVIDERS = [
-  { id: 'openai', label: 'OpenAI / OpenAI-Compatible (via codex CLI)', engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.4' },
-  { id: 'codex', label: 'Codex CLI Direct Login (via codex CLI)', engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.3-codex' },
-  { id: 'anthropic', label: 'Anthropic / Claude-Compatible (via claude CLI)', engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
-  { id: 'claude-cli', label: 'Claude Code CLI Direct Login (via claude CLI)', engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
-  { id: 'grok-cli', label: 'Grok / xAI (via grok CLI)', engine: 'grok', secretKey: 'api_key_xai', defaultUrl: 'https://api.x.ai/v1', defaultModel: 'grok-4' },
-  { id: 'agy-cli', label: 'Antigravity / Google (via agy CLI)', engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
-  { id: 'google', label: 'Google / Gemini-Compatible (via agy CLI)', engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
-  { id: 'openrouter', label: 'OpenRouter (via codex CLI)', engine: 'codex', secretKey: 'api_key_openrouter', defaultUrl: 'https://openrouter.ai/api/v1', defaultModel: 'anthropic/claude-sonnet-4-6' },
-  { id: 'deepseek', label: 'DeepSeek (via codex CLI)', engine: 'codex', secretKey: 'api_key_deepseek', defaultUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
-  { id: 'ollama', label: 'Ollama Local (via codex CLI)', engine: 'codex', secretKey: '', defaultUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'llama3.2' },
-  { id: 'custom', label: 'Custom OpenAI-Compatible (via codex CLI)', engine: 'codex', secretKey: 'api_key_custom', defaultUrl: 'http://127.0.0.1:8080/v1', defaultModel: '' },
-];
+function getProviders() {
+  return [
+    { id: 'openai', label: t('OpenAI / OpenAI-Compatible (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.4' },
+    { id: 'codex', label: t('Codex CLI Direct Login (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openai', defaultUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.3-codex' },
+    { id: 'anthropic', label: t('Anthropic / Claude-Compatible (via claude CLI)'), engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
+    { id: 'claude-cli', label: t('Claude Code CLI Direct Login (via claude CLI)'), engine: 'claude', secretKey: 'api_key_claude', defaultUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
+    { id: 'grok-cli', label: t('Grok / xAI (via grok CLI)'), engine: 'grok', secretKey: 'api_key_xai', defaultUrl: 'https://api.x.ai/v1', defaultModel: 'grok-4' },
+    { id: 'agy-cli', label: t('Antigravity / Google (via agy CLI)'), engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
+    { id: 'google', label: t('Google / Gemini-Compatible (via agy CLI)'), engine: 'agy', secretKey: 'api_key_makersuite', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'default' },
+    { id: 'openrouter', label: t('OpenRouter (via codex CLI)'), engine: 'codex', secretKey: 'api_key_openrouter', defaultUrl: 'https://openrouter.ai/api/v1', defaultModel: 'anthropic/claude-sonnet-4-6' },
+    { id: 'deepseek', label: t('DeepSeek (via codex CLI)'), engine: 'codex', secretKey: 'api_key_deepseek', defaultUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+    { id: 'ollama', label: t('Ollama Local (via codex CLI)'), engine: 'codex', secretKey: '', defaultUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'llama3.2' },
+    { id: 'custom', label: t('Custom OpenAI-Compatible (via codex CLI)'), engine: 'codex', secretKey: 'api_key_custom', defaultUrl: 'http://127.0.0.1:8080/v1', defaultModel: '' },
+  ];
+}
 
-const SECRET_SLOTS = [
-  { key: 'api_key_openai', label: 'OpenAI / Codex Override (OPENAI_API_KEY)' },
-  { key: 'api_key_claude', label: 'Anthropic / Claude Override (ANTHROPIC_API_KEY)' },
-  { key: 'api_key_xai', label: 'Grok / xAI Override (XAI_API_KEY)' },
-  { key: 'api_key_makersuite', label: 'Antigravity / Google Override (GEMINI_API_KEY)' },
-  { key: 'api_key_openrouter', label: 'OpenRouter Override (via codex CLI)' },
-  { key: 'api_key_deepseek', label: 'DeepSeek Override (via codex CLI)' },
-  { key: 'api_key_custom', label: 'Custom Compatible Override (via codex CLI)' },
-];
+function getSecretSlots() {
+  return [
+    { key: 'api_key_openai', label: t('OpenAI / Codex Override (OPENAI_API_KEY)') },
+    { key: 'api_key_claude', label: t('Anthropic / Claude Override (ANTHROPIC_API_KEY)') },
+    { key: 'api_key_xai', label: t('Grok / xAI Override (XAI_API_KEY)') },
+    { key: 'api_key_makersuite', label: t('Antigravity / Google Override (GEMINI_API_KEY)') },
+    { key: 'api_key_openrouter', label: t('OpenRouter Override (via codex CLI)') },
+    { key: 'api_key_deepseek', label: t('DeepSeek Override (via codex CLI)') },
+    { key: 'api_key_custom', label: t('Custom Compatible Override (via codex CLI)') },
+  ];
+}
 
-const SANDBOX_OPTIONS = [
-  { value: 'read-only', label: 'read-only (Safe Default — no file writes or shell mutations)' },
-  { value: 'workspace-write', label: 'workspace-write (Allow workspace edits only)' },
-  { value: 'danger-full-access', label: 'danger-full-access (Full local tool access)' },
-];
+function getSandboxOptions() {
+  return [
+    { value: 'read-only', label: t('read-only (Safe Default — no file writes or shell mutations)') },
+    { value: 'workspace-write', label: t('workspace-write (Allow workspace edits only)') },
+    { value: 'danger-full-access', label: t('danger-full-access (Full local tool access)') },
+  ];
+}
 
-const REASONING_EFFORT_OPTIONS = [
-  { value: '', label: 'CLI Default' },
-  { value: 'low', label: 'low (Fast reasoning)' },
-  { value: 'medium', label: 'medium (Balanced reasoning)' },
-  { value: 'high', label: 'high (Deep reasoning)' },
-  { value: 'minimal', label: 'minimal' },
-  { value: 'none', label: 'none' },
-  { value: 'xhigh', label: 'xhigh' },
-  { value: 'max', label: 'max' },
-];
+function getReasoningEffortOptions() {
+  return [
+    { value: '', label: t('CLI Default') },
+    { value: 'low', label: t('low (Fast reasoning)') },
+    { value: 'medium', label: t('medium (Balanced reasoning)') },
+    { value: 'high', label: t('high (Deep reasoning)') },
+    { value: 'minimal', label: 'minimal' },
+    { value: 'none', label: 'none' },
+    { value: 'xhigh', label: 'xhigh' },
+    { value: 'max', label: 'max' },
+  ];
+}
 
 /**
  * Normalizes GET /api/v1/engines responses into { loaded, detected: { codex, claude, grok, agy }, routing, raw }.
@@ -229,12 +240,12 @@ export function createPresetsView() {
   const newPresetBtn = el('button', {
     type: 'button',
     className: 'vw-btn vw-btn-primary vw-btn-sm',
-    textContent: '+ New Preset',
+    textContent: `+ ${t('New Preset')}`,
     onClick: () => handleCreatePreset(),
   });
 
   leftPane.appendChild(
-    el('div', { className: 'vw-section-title' }, el('span', { textContent: 'OpenAI Presets' }), newPresetBtn),
+    el('div', { className: 'vw-section-title' }, el('span', { textContent: t('OpenAI Presets') }), newPresetBtn),
   );
   leftPane.appendChild(presetListEl);
 
@@ -267,7 +278,7 @@ export function createPresetsView() {
         renderPresetList();
       }
     } catch (err) {
-      showToast(err.message || 'Failed to list presets', 'error');
+      showToast(err.message || t('Failed to list presets'), 'error');
     }
   }
 
@@ -287,16 +298,16 @@ export function createPresetsView() {
       }
       renderPresetEditor();
     } catch (err) {
-      showToast(err.message || 'Failed to load preset', 'error');
+      showToast(err.message || t('Failed to load preset'), 'error');
     }
   }
 
   async function handleCreatePreset() {
     const name = await showPromptModal({
-      title: 'Create OpenAI Preset',
-      label: 'Preset name',
-      placeholder: 'e.g. Claude-Roleplay-v2',
-      confirmText: 'Create',
+      title: t('Create OpenAI Preset'),
+      label: t('Preset name'),
+      placeholder: t('e.g. Claude-Roleplay-v2'),
+      confirmText: t('Create'),
     });
     if (!name) return;
     const clean = name.replace(/\.json$/i, '').trim();
@@ -304,10 +315,10 @@ export function createPresetsView() {
     try {
       const tpl = presetData ? structuredClone(presetData) : defaultPresetTemplate();
       await api.savePreset(clean, tpl);
-      showToast(`Created preset "${clean}"`, 'success');
+      showToast(t('Created preset "${name}"', { name: clean }), 'success');
       await reloadPresets(clean);
     } catch (err) {
-      showToast(err.message || 'Create preset failed', 'error');
+      showToast(err.message || t('Create preset failed'), 'error');
     }
   }
 
@@ -316,9 +327,9 @@ export function createPresetsView() {
     try {
       await api.savePreset(selectedPresetName, presetData);
       await activatePreset(selectedPresetName, true);
-      showToast(`Saved & activated preset "${selectedPresetName}"`, 'success');
+      showToast(t('Saved & activated preset "${name}"', { name: selectedPresetName }), 'success');
     } catch (err) {
-      showToast(err.message || 'Failed to save preset', 'error');
+      showToast(err.message || t('Failed to save preset'), 'error');
     }
   }
 
@@ -333,30 +344,30 @@ export function createPresetsView() {
       store.activePresetName = name;
       emitState('settings');
       renderPresetList();
-      if (!silent) showToast(`Active preset: "${name}"`, 'info');
+      if (!silent) showToast(t('Active preset: "${name}"', { name }), 'info');
     } catch (err) {
-      showToast(err.message || 'Failed to set active preset', 'error');
+      showToast(err.message || t('Failed to set active preset'), 'error');
     }
   }
 
   async function handleDeletePreset() {
     if (!selectedPresetName) return;
     const ok = await showConfirm({
-      title: 'Delete Preset',
-      message: `Permanently delete preset "${selectedPresetName}"?`,
-      confirmText: 'Delete Preset',
+      title: t('Delete Preset'),
+      message: t('Permanently delete preset "${name}"?', { name: selectedPresetName }),
+      confirmText: t('Delete Preset'),
       danger: true,
     });
     if (!ok) return;
     try {
       await api.deletePreset(selectedPresetName);
-      showToast(`Deleted "${selectedPresetName}"`, 'info');
+      showToast(t('Deleted "${name}"', { name: selectedPresetName }), 'info');
       selectedPresetName = null;
       presetData = null;
       await reloadPresets(null);
       renderPresetEditor();
     } catch (err) {
-      showToast(err.message || 'Delete failed', 'error');
+      showToast(err.message || t('Delete failed'), 'error');
     }
   }
 
@@ -368,7 +379,7 @@ export function createPresetsView() {
     const activeSettingName = store.settings?.oai_settings?.preset_settings_openai || '';
 
     if (store.presets.length === 0) {
-      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: 'No presets found.' }));
+      frag.appendChild(el('div', { className: 'vw-field-hint', textContent: t('No presets found.') }));
       presetListEl.replaceChildren(frag);
       return;
     }
@@ -385,7 +396,7 @@ export function createPresetsView() {
             onClick: () => openPreset(name),
           },
           el('span', { className: 'vw-char-name', textContent: name }),
-          isActive ? el('span', { className: 'vw-pill vw-pill-magenta', textContent: 'ACTIVE' }) : null,
+          isActive ? el('span', { className: 'vw-pill vw-pill-magenta', textContent: t('ACTIVE') }) : null,
         ),
       );
     }
@@ -420,8 +431,8 @@ export function createPresetsView() {
         el(
           'div',
           { className: 'vw-empty' },
-          el('div', { className: 'vw-empty-title', textContent: 'OpenAI Preset Manager' }),
-          el('div', { textContent: 'Select or create a preset to edit sampler parameters and prompt ordering.' }),
+          el('div', { className: 'vw-empty-title', textContent: t('OpenAI Preset Manager') }),
+          el('div', { textContent: t('Select or create a preset to edit sampler parameters and prompt ordering.') }),
         ),
       );
       return;
@@ -433,26 +444,26 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: `Preset: ${selectedPresetName}` }),
+        el('span', { textContent: t('Preset: ${name}', { name: selectedPresetName }) }),
         el(
           'div',
           { className: 'vw-row-wrap' },
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-cyan',
-            textContent: 'Set Active',
+            textContent: t('Set Active'),
             onClick: () => activatePreset(selectedPresetName),
           }),
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-primary',
-            textContent: 'Save Preset',
+            textContent: t('Save Preset'),
             onClick: handleSavePreset,
           }),
           el('button', {
             type: 'button',
             className: 'vw-btn vw-btn-sm vw-btn-danger',
-            textContent: 'Delete',
+            textContent: t('Delete'),
             onClick: handleDeletePreset,
           }),
         ),
@@ -474,32 +485,32 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-section-title' },
-        el('span', { textContent: 'Sampler & Context Budget' }),
-        el('label', { className: 'vw-toggle' }, streamToggle, 'Stream Responses (SSE)'),
+        el('span', { textContent: t('Sampler & Context Budget') }),
+        el('label', { className: 'vw-toggle' }, streamToggle, t('Stream Responses (SSE)')),
       ),
       el(
         'div',
         { className: 'vw-grid-3' },
-        makeNumberField('Temperature', presetData.temperature ?? 1.0, 0.05, 0, 2, (v) => {
+        makeNumberField(t('Temperature'), presetData.temperature ?? 1.0, 0.05, 0, 2, (v) => {
           presetData.temperature = v;
         }),
-        makeNumberField('Top P', presetData.top_p ?? 1.0, 0.01, 0, 1, (v) => {
+        makeNumberField(t('Top P'), presetData.top_p ?? 1.0, 0.01, 0, 1, (v) => {
           presetData.top_p = v;
         }),
-        makeNumberField('Frequency Penalty', presetData.frequency_penalty ?? 0, 0.05, -2, 2, (v) => {
+        makeNumberField(t('Frequency Penalty'), presetData.frequency_penalty ?? 0, 0.05, -2, 2, (v) => {
           presetData.frequency_penalty = v;
         }),
       ),
       el(
         'div',
         { className: 'vw-grid-3' },
-        makeNumberField('Presence Penalty', presetData.presence_penalty ?? 0, 0.05, -2, 2, (v) => {
+        makeNumberField(t('Presence Penalty'), presetData.presence_penalty ?? 0, 0.05, -2, 2, (v) => {
           presetData.presence_penalty = v;
         }),
-        makeNumberField('Max Context (Tokens)', presetData.openai_max_context ?? 8192, 256, 512, 2000000, (v) => {
+        makeNumberField(t('Max Context (Tokens)'), presetData.openai_max_context ?? 8192, 256, 512, 2000000, (v) => {
           presetData.openai_max_context = Math.round(v);
         }),
-        makeNumberField('Max Response Tokens', presetData.openai_max_tokens ?? 1024, 64, 16, 128000, (v) => {
+        makeNumberField(t('Max Response Tokens'), presetData.openai_max_tokens ?? 1024, 64, 16, 128000, (v) => {
           presetData.openai_max_tokens = Math.round(v);
         }),
       ),
@@ -572,7 +583,7 @@ export function createPresetsView() {
               { className: 'vw-row', style: { 'min-width': '0' } },
               chk,
               el('span', { className: 'vw-char-name', textContent: def.name || item.identifier }),
-              def.marker ? el('span', { className: 'vw-pill', textContent: 'MARKER' }) : el('span', { className: 'vw-pill vw-pill-violet', textContent: (def.role || 'system').toUpperCase() }),
+              def.marker ? el('span', { className: 'vw-pill', textContent: t('MARKER') }) : el('span', { className: 'vw-pill vw-pill-violet', textContent: (def.role || 'system').toUpperCase() }),
             ),
             el('div', { className: 'vw-row' }, upBtn, downBtn),
           ),
@@ -583,7 +594,7 @@ export function createPresetsView() {
       // Selected Prompt Editor
       const activeDef = promptById.get(selectedPromptId);
       if (!activeDef) {
-        promptDetailContainer.replaceChildren(el('div', { className: 'vw-field-hint', textContent: 'Select a prompt entry above to inspect or edit.' }));
+        promptDetailContainer.replaceChildren(el('div', { className: 'vw-field-hint', textContent: t('Select a prompt entry above to inspect or edit.') }));
         return;
       }
 
@@ -592,10 +603,10 @@ export function createPresetsView() {
           el(
             'div',
             { className: 'vw-card' },
-            el('div', { className: 'vw-section-title', textContent: `Dynamic Slot: ${activeDef.name || activeDef.identifier}` }),
+            el('div', { className: 'vw-section-title', textContent: t('Dynamic Slot: ${name}', { name: activeDef.name || activeDef.identifier }) }),
             el('div', {
               className: 'vw-field-hint',
-              textContent: 'This is a dynamic SillyTavern insertion marker. Toggle or reorder it in Prompt Order to control where it appears.',
+              textContent: t('This is a dynamic SillyTavern insertion marker. Toggle or reorder it in Prompt Order to control where it appears.'),
             }),
           ),
         );
@@ -621,7 +632,7 @@ export function createPresetsView() {
         className: 'vw-textarea vw-mono',
         rows: 7,
         value: String(activeDef.content || ''),
-        placeholder: 'Prompt content (supports {{char}}, {{user}}, {{persona}} macros)…',
+        placeholder: t('Prompt content (supports {{char}}, {{user}}, {{persona}} macros)...'),
       });
       contentIn.addEventListener('input', () => {
         activeDef.content = contentIn.value;
@@ -631,14 +642,14 @@ export function createPresetsView() {
         el(
           'div',
           { className: 'vw-card vw-field' },
-          el('div', { className: 'vw-section-title', textContent: `Edit Prompt: ${activeDef.identifier}` }),
+          el('div', { className: 'vw-section-title', textContent: t('Edit Prompt: ${id}', { id: activeDef.identifier }) }),
           el(
             'div',
             { className: 'vw-grid-2' },
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Name' }), nameIn),
-            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Role' }), roleSel),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Name') }), nameIn),
+            el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Role') }), roleSel),
           ),
-          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Prompt Template' }), contentIn),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Prompt Template') }), contentIn),
         ),
       );
     };
@@ -646,13 +657,13 @@ export function createPresetsView() {
     const addCustomPromptBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
-      textContent: '+ Custom Prompt',
+      textContent: `+ ${t('Custom Prompt')}`,
       onClick: async () => {
         const title = await showPromptModal({
-          title: 'Add Custom Prompt',
-          label: 'Prompt name',
-          placeholder: 'e.g. Style Guidelines',
-          confirmText: 'Add',
+          title: t('Add Custom Prompt'),
+          label: t('Prompt name'),
+          placeholder: t('e.g. Style Guidelines'),
+          confirmText: t('Add'),
         });
         if (!title) return;
         const id = `custom_${Date.now()}`;
@@ -671,7 +682,7 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-card vw-field' },
-        el('div', { className: 'vw-section-title' }, el('span', { textContent: 'Prompt Order Manager' }), addCustomPromptBtn),
+        el('div', { className: 'vw-section-title' }, el('span', { textContent: t('Prompt Order Manager') }), addCustomPromptBtn),
         orderContainer,
         promptDetailContainer,
       ),
@@ -688,9 +699,9 @@ export function createPresetsView() {
       const res = await api.getEngineStatus();
       store.engines = normalizeEngineStatus(res);
       emitState('engines');
-      if (!silent) showToast('Refreshed local CLI engine detection', 'success');
+      if (!silent) showToast(t('Refreshed local CLI engine detection'), 'success');
     } catch (err) {
-      if (!silent) showToast(err.message || 'Engine probe failed', 'error');
+      if (!silent) showToast(err.message || t('Engine probe failed'), 'error');
     }
   }
 
@@ -698,7 +709,8 @@ export function createPresetsView() {
     const s = store.settings || {};
     const oai = s.oai_settings || {};
     let currentProvider = oai.chat_completion_source || s.provider || 'openai';
-    const providerMeta = PROVIDERS.find((p) => p.id === currentProvider) || PROVIDERS[0];
+    const providersList = getProviders();
+    const providerMeta = providersList.find((p) => p.id === currentProvider) || providersList[0];
     const detected = store.engines?.detected || { codex: false, claude: false, grok: false, agy: false };
 
     const frag = document.createDocumentFragment();
@@ -707,16 +719,16 @@ export function createPresetsView() {
     const refreshEnginesBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-xs vw-btn-cyan',
-      textContent: '↻ Probe CLIs',
+      textContent: `↻ ${t('Probe CLIs')}`,
       onClick: () => refreshEngineStatus(false),
     });
 
     const enginePillsRow = el('div', { className: 'vw-engine-pill-grid' });
-    for (const item of CLI_ENGINE_ROUTES) {
+    for (const item of getCliEngineRoutes()) {
       const available = Boolean(detected[item.engine]);
       const statusText = store.engines?.loaded
-        ? (available ? 'INSTALLED' : 'NOT IN PATH')
-        : 'CHECKING';
+        ? (available ? t('INSTALLED') : t('NOT IN PATH'))
+        : t('CHECKING');
       const pillClass = !store.engines?.loaded
         ? 'vw-pill'
         : (available ? 'vw-pill vw-pill-green' : 'vw-pill vw-pill-warn');
@@ -751,12 +763,12 @@ export function createPresetsView() {
         el(
           'div',
           { className: 'vw-section-title' },
-          el('span', { textContent: 'CLI-Engine-Only Architecture' }),
+          el('span', { textContent: t('CLI-Engine-Only Architecture') }),
           refreshEnginesBtn,
         ),
         el('div', {
           className: 'vw-field-hint',
-          textContent: 'Zero direct HTTP LLM SDK calls. Every provider routes strictly through allow-listed local CLI engines (codex, claude, grok, agy) using your local CLI login or optional env overrides.',
+          textContent: t('Zero direct HTTP LLM SDK calls. Every provider routes strictly through allow-listed local CLI engines (codex, claude, grok, agy) using your local CLI login or optional env overrides.'),
         }),
         enginePillsRow,
       ),
@@ -764,7 +776,7 @@ export function createPresetsView() {
 
     // 1. CLI Provider, Model, Codex Sandbox & Reasoning Effort Card
     const providerSelect = el('select', { className: 'vw-select' });
-    for (const p of PROVIDERS) {
+    for (const p of providersList) {
       const opt = el('option', { value: p.id, textContent: p.label });
       if (p.id === currentProvider) opt.selected = true;
       providerSelect.appendChild(opt);
@@ -772,14 +784,16 @@ export function createPresetsView() {
 
     const activeRouteBadge = el('span', { className: 'vw-pill vw-pill-cyan' });
     const updateActiveRouteBadge = (pid) => {
-      const meta = PROVIDERS.find((p) => p.id === pid) || PROVIDERS[0];
+      const meta = providersList.find((p) => p.id === pid) || providersList[0];
       const ok = Boolean(detected[meta.engine]);
       activeRouteBadge.className = !store.engines?.loaded
         ? 'vw-pill vw-pill-cyan'
         : (ok ? 'vw-pill vw-pill-green' : 'vw-pill vw-pill-warn');
       activeRouteBadge.textContent = !store.engines?.loaded
-        ? `Engine: ${meta.engine} CLI`
-        : (ok ? `Routed → ${meta.engine} CLI (Ready)` : `Routed → ${meta.engine} CLI (Missing)`);
+        ? t('Engine: ${engine} CLI', { engine: meta.engine })
+        : (ok
+            ? t('Routed → ${engine} CLI (Ready)', { engine: meta.engine })
+            : t('Routed → ${engine} CLI (Missing)', { engine: meta.engine }));
     };
     updateActiveRouteBadge(currentProvider);
 
@@ -787,7 +801,7 @@ export function createPresetsView() {
       type: 'url',
       className: 'vw-input vw-mono',
       value: String(oai.custom_url || oai.reverse_proxy || s.base_url || ''),
-      placeholder: `${providerMeta.defaultUrl} (leave blank for CLI default)`,
+      placeholder: t('${url} (leave blank for CLI default)', { url: providerMeta.defaultUrl }),
     });
 
     const getStoredModelForProvider = (pid) => {
@@ -810,7 +824,7 @@ export function createPresetsView() {
 
     const sandboxSelect = el('select', { className: 'vw-select vw-mono' });
     const currentSandbox = s.sandbox || oai.codex_sandbox || 'read-only';
-    for (const optDef of SANDBOX_OPTIONS) {
+    for (const optDef of getSandboxOptions()) {
       const opt = el('option', { value: optDef.value, textContent: optDef.label });
       if (optDef.value === currentSandbox) opt.selected = true;
       sandboxSelect.appendChild(opt);
@@ -818,7 +832,7 @@ export function createPresetsView() {
 
     const effortSelect = el('select', { className: 'vw-select vw-mono' });
     const currentEffort = s.reasoning_effort ?? oai.reasoning_effort ?? '';
-    for (const optDef of REASONING_EFFORT_OPTIONS) {
+    for (const optDef of getReasoningEffortOptions()) {
       const opt = el('option', { value: optDef.value, textContent: optDef.label });
       if (optDef.value === currentEffort) opt.selected = true;
       effortSelect.appendChild(opt);
@@ -827,7 +841,7 @@ export function createPresetsView() {
     const modelPicker = el('select', { className: 'vw-select vw-mono', hidden: fetchedModels.length === 0 });
     const populateModelPicker = () => {
       const mFrag = document.createDocumentFragment();
-      mFrag.appendChild(el('option', { value: '', textContent: `— Select from ${fetchedModels.length} engine models —` }));
+      mFrag.appendChild(el('option', { value: '', textContent: t('— Select from ${count} engine models —', { count: fetchedModels.length }) }));
       for (const m of fetchedModels) {
         const id = typeof m === 'string' ? m : (m.id || m.name || '');
         if (!id) continue;
@@ -846,7 +860,7 @@ export function createPresetsView() {
     });
 
     const secretKeySelect = el('select', { className: 'vw-select vw-mono' });
-    for (const slot of SECRET_SLOTS) {
+    for (const slot of getSecretSlots()) {
       const opt = el('option', { value: slot.key, textContent: `${slot.label}` });
       if (slot.key === providerMeta.secretKey) opt.selected = true;
       secretKeySelect.appendChild(opt);
@@ -854,9 +868,9 @@ export function createPresetsView() {
 
     providerSelect.addEventListener('change', () => {
       currentProvider = providerSelect.value;
-      const meta = PROVIDERS.find((p) => p.id === currentProvider) || PROVIDERS[0];
+      const meta = providersList.find((p) => p.id === currentProvider) || providersList[0];
       updateActiveRouteBadge(currentProvider);
-      baseUrlInput.placeholder = `${meta.defaultUrl} (leave blank for CLI default)`;
+      baseUrlInput.placeholder = t('${url} (leave blank for CLI default)', { url: meta.defaultUrl });
       modelInput.value = getStoredModelForProvider(currentProvider);
       modelInput.placeholder = meta.defaultModel || 'model-id';
       if (meta.secretKey) {
@@ -867,10 +881,10 @@ export function createPresetsView() {
     const fetchModelsBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-cyan',
-      textContent: 'List Engine Models',
+      textContent: t('List Engine Models'),
       onClick: async () => {
         fetchModelsBtn.disabled = true;
-        fetchModelsBtn.textContent = 'Probing…';
+        fetchModelsBtn.textContent = t('Probing...');
         try {
           const res = await api.listModels({
             provider: providerSelect.value,
@@ -878,12 +892,12 @@ export function createPresetsView() {
           });
           fetchedModels = unwrapArray(res, 'models', 'data', 'items');
           populateModelPicker();
-          showToast(`Loaded ${fetchedModels.length} curated CLI models`, 'success');
+          showToast(t('Loaded ${count} curated CLI models', { count: fetchedModels.length }), 'success');
         } catch (err) {
-          showToast(err.message || 'Model lookup failed', 'error');
+          showToast(err.message || t('Model lookup failed'), 'error');
         } finally {
           fetchModelsBtn.disabled = false;
-          fetchModelsBtn.textContent = 'List Engine Models';
+          fetchModelsBtn.textContent = t('List Engine Models');
         }
       },
     });
@@ -891,7 +905,7 @@ export function createPresetsView() {
     const saveConnBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-primary',
-      textContent: 'Save Engine Config',
+      textContent: t('Save Engine Config'),
       onClick: async () => {
         const pid = providerSelect.value;
         const chosenModel = modelInput.value.trim();
@@ -941,10 +955,17 @@ export function createPresetsView() {
                 oai_settings: nextOai,
               };
           emitState('settings');
-          const meta = PROVIDERS.find((p) => p.id === pid) || PROVIDERS[0];
-          showToast(`Saved (${pid} → ${meta.engine} CLI · ${chosenModel || 'default'})`, 'success');
+          const meta = providersList.find((p) => p.id === pid) || providersList[0];
+          showToast(
+            t('Saved (${provider} → ${engine} CLI · ${model})', {
+              provider: pid,
+              engine: meta.engine,
+              model: chosenModel || t('default'),
+            }),
+            'success',
+          );
         } catch (err) {
-          showToast(err.message || 'Failed to save engine config', 'error');
+          showToast(err.message || t('Failed to save engine config'), 'error');
         }
       },
     });
@@ -953,40 +974,40 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-card vw-field' },
-        el('div', { className: 'vw-section-title' }, el('span', { textContent: 'CLI Execution Routing' }), saveConnBtn),
+        el('div', { className: 'vw-section-title' }, el('span', { textContent: t('CLI Execution Routing') }), saveConnBtn),
         el(
           'div',
           { className: 'vw-field' },
-          el('div', { className: 'vw-field-label' }, el('span', { textContent: 'Provider Profile' }), activeRouteBadge),
+          el('div', { className: 'vw-field-label' }, el('span', { textContent: t('Provider Profile') }), activeRouteBadge),
           providerSelect,
         ),
         el(
           'div',
           { className: 'vw-field' },
-          el('div', { className: 'vw-field-label' }, el('span', { textContent: 'Model ID' }), fetchModelsBtn),
+          el('div', { className: 'vw-field-label' }, el('span', { textContent: t('Model ID') }), fetchModelsBtn),
           modelInput,
           modelPicker,
         ),
         el(
           'div',
           { className: 'vw-field' },
-          el('label', { className: 'vw-field-label', textContent: 'Codex Sandbox Policy' }),
+          el('label', { className: 'vw-field-label', textContent: t('Codex Sandbox Policy') }),
           sandboxSelect,
         ),
         el(
           'div',
           { className: 'vw-field' },
-          el('label', { className: 'vw-field-label', textContent: 'Codex Reasoning Effort' }),
+          el('label', { className: 'vw-field-label', textContent: t('Codex Reasoning Effort') }),
           effortSelect,
         ),
         el(
           'div',
           { className: 'vw-field' },
-          el('label', { className: 'vw-field-label', textContent: 'Custom Base URL (Optional CLI Env Override)' }),
+          el('label', { className: 'vw-field-label', textContent: t('Custom Base URL (Optional CLI Env Override)') }),
           baseUrlInput,
           el('div', {
             className: 'vw-field-hint',
-            textContent: 'Injected strictly into the child CLI process environment when overriding default CLI auth.',
+            textContent: t('Injected strictly into the child CLI process environment when overriding default CLI auth.'),
           }),
         ),
       ),
@@ -998,18 +1019,18 @@ export function createPresetsView() {
       className: 'vw-input vw-mono',
       autocomplete: 'off',
       spellcheck: false,
-      placeholder: 'Optional API key override (stored server-side only, never in browser storage)',
+      placeholder: t('Optional API key override (stored server-side only, never in browser storage)'),
     });
 
     const saveSecretBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-primary',
-      textContent: 'Store Key',
+      textContent: t('Store Key'),
       onClick: async () => {
         const key = secretKeySelect.value;
         const val = secretValueInput.value.trim();
         if (!val) {
-          showToast('Enter an API key first', 'warn');
+          showToast(t('Enter an API key first'), 'warn');
           return;
         }
         try {
@@ -1018,9 +1039,9 @@ export function createPresetsView() {
           const refreshed = await api.getSecrets();
           store.secrets = normalizeSecretsList(refreshed);
           emitState('secrets');
-          showToast(`Stored masked override key for ${key}`, 'success');
+          showToast(t('Stored masked override key for ${key}', { key }), 'success');
         } catch (err) {
-          showToast(err.message || 'Failed to store API key', 'error');
+          showToast(err.message || t('Failed to store API key'), 'error');
         }
       },
     });
@@ -1032,7 +1053,7 @@ export function createPresetsView() {
         sFrag.appendChild(
           el('div', {
             className: 'vw-field-hint',
-            textContent: 'No override keys stored — local CLI OAuth/login sessions will be used directly.',
+            textContent: t('No override keys stored — local CLI OAuth/login sessions will be used directly.'),
           }),
         );
       } else {
@@ -1055,12 +1076,12 @@ export function createPresetsView() {
               el('button', {
                 type: 'button',
                 className: 'vw-btn vw-btn-xs vw-btn-danger',
-                textContent: 'Remove',
+                textContent: t('Remove'),
                 onClick: async () => {
                   const ok = await showConfirm({
-                    title: 'Delete Stored Override Key',
-                    message: `Remove "${item.key}" from server secrets.json?`,
-                    confirmText: 'Remove Key',
+                    title: t('Delete Stored Override Key'),
+                    message: t('Remove "${key}" from server secrets.json?', { key: item.key }),
+                    confirmText: t('Remove Key'),
                     danger: true,
                   });
                   if (!ok) return;
@@ -1069,9 +1090,9 @@ export function createPresetsView() {
                     const refreshed = await api.getSecrets();
                     store.secrets = normalizeSecretsList(refreshed);
                     emitState('secrets');
-                    showToast(`Removed ${item.key}`, 'info');
+                    showToast(t('Removed ${key}', { key: item.key }), 'info');
                   } catch (err) {
-                    showToast(err.message || 'Delete failed', 'error');
+                    showToast(err.message || t('Delete failed'), 'error');
                   }
                 },
               }),
@@ -1087,13 +1108,13 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-card vw-field' },
-        el('div', { className: 'vw-section-title' }, el('span', { textContent: 'CLI Env Override Keys (Masked)' }), saveSecretBtn),
+        el('div', { className: 'vw-section-title' }, el('span', { textContent: t('CLI Env Override Keys (Masked)') }), saveSecretBtn),
         el('div', {
           className: 'vw-field-hint',
-          textContent: 'Optional: stored exclusively in server secrets.json (0600) and injected strictly into child CLI env when overriding your default CLI login.',
+          textContent: t('Optional: stored exclusively in server secrets.json (0600) and injected strictly into child CLI env when overriding your default CLI login.'),
         }),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Secret Slot' }), secretKeySelect),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'API Key Value' }), secretValueInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Secret Slot') }), secretKeySelect),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('API Key Value') }), secretValueInput),
         secretsListEl,
       ),
     );
@@ -1103,19 +1124,19 @@ export function createPresetsView() {
       type: 'text',
       className: 'vw-input',
       value: getUserName(),
-      placeholder: 'User',
+      placeholder: t('User'),
     });
     const personaDescInput = el('textarea', {
       className: 'vw-textarea',
       rows: 4,
       value: getUserPersona(),
-      placeholder: 'Describe {{user}} appearance, background, and role…',
+      placeholder: t('Describe {{user}} appearance, background, and role...'),
     });
 
     const savePersonaBtn = el('button', {
       type: 'button',
       className: 'vw-btn vw-btn-sm vw-btn-accent',
-      textContent: 'Save Persona',
+      textContent: t('Save Persona'),
       onClick: async () => {
         const name1 = personaNameInput.value.trim() || 'User';
         const personaDesc = personaDescInput.value;
@@ -1134,9 +1155,9 @@ export function createPresetsView() {
             ? { ...store.settings, ...updated }
             : { ...store.settings, name1, username: name1, persona_description: personaDesc, power_user: nextPowerUser };
           emitState('settings');
-          showToast(`Persona saved as "${name1}"`, 'success');
+          showToast(t('Persona saved as "${name}"', { name: name1 }), 'success');
         } catch (err) {
-          showToast(err.message || 'Failed to save persona', 'error');
+          showToast(err.message || t('Failed to save persona'), 'error');
         }
       },
     });
@@ -1145,9 +1166,9 @@ export function createPresetsView() {
       el(
         'div',
         { className: 'vw-card vw-field' },
-        el('div', { className: 'vw-section-title' }, el('span', { textContent: 'User Persona ({{user}})' }), savePersonaBtn),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Display Name' }), personaNameInput),
-        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: 'Persona Description' }), personaDescInput),
+        el('div', { className: 'vw-section-title' }, el('span', { textContent: t('User Persona ({{user}})') }), savePersonaBtn),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Display Name') }), personaNameInput),
+        el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Persona Description') }), personaDescInput),
       ),
     );
 
