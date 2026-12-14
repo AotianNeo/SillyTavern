@@ -1869,7 +1869,15 @@ func writeError(w http.ResponseWriter, err error) {
 	switch {
 	case strings.Contains(lower, "not found"), strings.Contains(lower, "does not exist"):
 		writeJSONError(w, http.StatusNotFound, sanitizeErrMsg(msg))
-	case strings.Contains(lower, "invalid"), strings.Contains(lower, "required"), strings.Contains(lower, "empty"), strings.Contains(lower, "escapes"):
+	case strings.Contains(lower, "invalid"),
+		strings.Contains(lower, "required"),
+		strings.Contains(lower, "empty"),
+		strings.Contains(lower, "escapes"),
+		strings.Contains(lower, "unsupported"),
+		strings.Contains(lower, "corrupt"),
+		strings.Contains(lower, "malformed"),
+		strings.Contains(lower, "not a png"),
+		strings.Contains(lower, "missing"):
 		writeJSONError(w, http.StatusBadRequest, sanitizeErrMsg(msg))
 	default:
 		writeJSONError(w, http.StatusInternalServerError, sanitizeErrMsg(msg))
