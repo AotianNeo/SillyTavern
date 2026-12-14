@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (необязательный префикс)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (одноразовый секретный ключ восстановления)",
   "workspace-write (Allow workspace edits only)": "workspace-write (Разрешить правки только в рабочей области)",
-  "— Select from ${count} engine models —": "— Выберите из ${count} моделей движка —"
+  "— Select from ${count} engine models —": "— Выберите из ${count} моделей движка —",
+  "Error": "Ошибка",
+  "Inspect Payload": "Проверить данные",
+  "Local Dir": "Локальная папка",
+  "Local command execution permission": "Права выполнения локальных команд",
+  "Full Access": "Полный доступ",
+  "Workspace Write": "Запись в рабочую папку",
+  "Read Only": "Только чтение",
+  "Set working directory for local commands": "Указать рабочую папку для локальных команд",
+  "Working Directory": "Рабочая директория",
+  "Local directory where characters execute commands (leave blank for server directory):": "Локальная папка, в которой персонажи выполняют команды (пусто — папка сервера):",
+  "Save": "Сохранить",
+  "Working directory set: ${path}": "Рабочая директория задана: ${path}",
+  "Reset to server directory": "Сброшено на папку сервера",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "Папка по умолчанию для локальных команд персонажей и агентов (пусто — папка сервера).",
+  "Default (Full Access)": "По умолчанию (Полный доступ)",
+  "Local Command Permission": "Права локальных команд"
 }

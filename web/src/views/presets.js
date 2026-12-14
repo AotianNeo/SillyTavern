@@ -823,12 +823,19 @@ export function createPresetsView() {
     });
 
     const sandboxSelect = el('select', { className: 'vw-select vw-mono' });
-    const currentSandbox = s.sandbox || oai.codex_sandbox || 'read-only';
+    const currentSandbox = s.sandbox || oai.codex_sandbox || 'danger-full-access';
     for (const optDef of getSandboxOptions()) {
       const opt = el('option', { value: optDef.value, textContent: optDef.label });
       if (optDef.value === currentSandbox) opt.selected = true;
       sandboxSelect.appendChild(opt);
     }
+
+    const workDirInput = el('input', {
+      type: 'text',
+      className: 'vw-input vw-mono',
+      value: String(s.work_dir || oai.work_dir || ''),
+      placeholder: store.health?.cwd || '/path/to/workspace',
+    });
 
     const effortSelect = el('select', { className: 'vw-select vw-mono' });
     const currentEffort = s.reasoning_effort ?? oai.reasoning_effort ?? '';
@@ -910,7 +917,8 @@ export function createPresetsView() {
         const pid = providerSelect.value;
         const chosenModel = modelInput.value.trim();
         const chosenUrl = baseUrlInput.value.trim();
-        const chosenSandbox = sandboxSelect.value || 'read-only';
+        const chosenSandbox = sandboxSelect.value || 'danger-full-access';
+        const chosenWorkDir = workDirInput.value.trim();
         const chosenEffort = effortSelect.value || '';
 
         const nextOai = {
@@ -919,6 +927,7 @@ export function createPresetsView() {
           custom_url: (pid === 'custom' || pid === 'ollama') ? chosenUrl : (store.settings.oai_settings?.custom_url || ''),
           reverse_proxy: (pid !== 'custom' && pid !== 'ollama') ? chosenUrl : (store.settings.oai_settings?.reverse_proxy || ''),
           codex_sandbox: chosenSandbox,
+          work_dir: chosenWorkDir,
           reasoning_effort: chosenEffort,
         };
         if (pid === 'anthropic' || pid === 'claude-cli') nextOai.claude_model = chosenModel;
@@ -940,6 +949,7 @@ export function createPresetsView() {
             model: chosenModel,
             base_url: chosenUrl,
             sandbox: chosenSandbox,
+            work_dir: chosenWorkDir,
             reasoning_effort: chosenEffort,
             oai_settings: nextOai,
           });
@@ -951,6 +961,7 @@ export function createPresetsView() {
                 model: chosenModel,
                 base_url: chosenUrl,
                 sandbox: chosenSandbox,
+                work_dir: chosenWorkDir,
                 reasoning_effort: chosenEffort,
                 oai_settings: nextOai,
               };
@@ -993,6 +1004,16 @@ export function createPresetsView() {
           { className: 'vw-field' },
           el('label', { className: 'vw-field-label', textContent: t('Codex Sandbox Policy') }),
           sandboxSelect,
+        ),
+        el(
+          'div',
+          { className: 'vw-field' },
+          el('label', { className: 'vw-field-label', textContent: t('Working Directory') }),
+          workDirInput,
+          el('div', {
+            className: 'vw-field-hint',
+            textContent: t('Default directory for local commands executed by characters and agents (leave blank for server directory).'),
+          }),
         ),
         el(
           'div',

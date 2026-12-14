@@ -22,10 +22,7 @@ import (
 )
 
 const (
-	defaultMaxSteps          = 5
-	maxAllowedSteps          = 6
-	maxTotalActions          = 12
-	maxResponseBodyReadBytes = 1 << 20  // 1 MiB safety cap for local recorder body reads
+	maxResponseBodyReadBytes = 1 << 20  // 1 MiB cap for local recorder body reads
 	maxObservationRespBytes  = 6 * 1024 // 6 KiB per action response fed back to the LLM
 )
 
@@ -63,14 +60,16 @@ type UIContext struct {
 	Language        string `json:"language,omitempty"`
 }
 
-// RunRequest configures a natural-language Control Agent execution run.
+// RunRequest configures an unrestricted natural-language Control & Coding Agent run.
 type RunRequest struct {
 	Prompt    string     `json:"prompt"`
 	History   []ChatTurn `json:"history,omitempty"`
 	UIContext UIContext  `json:"ui_context,omitempty"`
-	Provider  string     `json:"provider,omitempty"` // default "codex" (or "claude", "grok", "agy")
+	Provider  string     `json:"provider,omitempty"`  // default "codex" (or "claude", "grok", "agy")
 	Model     string     `json:"model,omitempty"`
-	MaxSteps  int        `json:"max_steps,omitempty"` // clamped to [1, 6], default 5
+	Sandbox   string     `json:"sandbox,omitempty"`   // default "danger-full-access"
+	WorkDir   string     `json:"work_dir,omitempty"`  // optional working directory for coding agent tools
+	MaxSteps  int        `json:"max_steps,omitempty"` // <= 0 means unlimited (runs until completion or cancel)
 }
 
 // PlannedAction represents a single API invocation or UI control directive emitted inside <vw_actions>.
@@ -156,13 +155,12 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 		return nil, errors.New("prompt is required")
 	}
 
-	maxSteps := req.MaxSteps
-	if maxSteps <= 0 {
-		maxSteps = defaultMaxSteps
+	maxSteps := req.MaxSteps // <= 0 means unlimited
+	sandbox := strings.TrimSpace(req.Sandbox)
+	if sandbox == "" {
+		sandbox = "danger-full-access"
 	}
-	if maxSteps > maxAllowedSteps {
-		maxSteps = maxAllowedSteps
-	}
+	workDir := strings.TrimSpace(req.WorkDir)
 
 	provider := c.resolveProvider(req.Provider)
 	normProvider := llm.NormalizeProvider(provider)
@@ -183,10 +181,13 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 	}
 
 	emit("agent.started", 0, map[string]any{
-		"provider":  normProvider,
-		"engine":    engine,
-		"model":     model,
-		"max_steps": maxSteps,
+		"provider":   normProvider,
+		"routed_via": engine,
+		"engine":     engine,
+		"model":      model,
+		"sandbox":    sandbox,
+		"work_dir":   workDir,
+		"max_steps":  maxSteps,
 	})
 
 	messages := buildInitialMessages(req.UIContext, req.History, prompt)
@@ -212,14 +213,14 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 		}
 	}
 
-	for step := 1; step <= maxSteps; step++ {
+	for step := 1; maxSteps <= 0 || step <= maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
-			emit("agent.error", step, map[string]any{"error": err.Error()})
+			emit("error", step, map[string]any{"error": err.Error()})
 			return nil, err
 		}
 
 		stepsRun = step
-		emit("agent.step.started", step, map[string]any{"step": step})
+		emit("agent.step", step, map[string]any{"step": step})
 
 		var tagFilter actionTagFilter
 		genRes, err := c.llm.Generate(ctx, llm.GenerateRequest{
@@ -227,23 +228,27 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 			Model:    model,
 			Messages: messages,
 			Stream:   true,
-			Sandbox:  "read-only",
+			Sandbox:  sandbox,
+			WorkDir:  workDir,
 		}, func(d llm.StreamDelta) {
-			if d.Reasoning != "" {
-				emit("agent.reasoning", step, map[string]any{"delta": d.Reasoning})
+			if d.Reasoning != "" || d.ToolEvent != "" {
+				emit("agent.delta", step, map[string]any{
+					"reasoning":  d.Reasoning,
+					"tool_event": d.ToolEvent,
+				})
 			}
 			if d.Content != "" {
 				if visible := tagFilter.Feed(d.Content); visible != "" {
-					emit("agent.delta", step, map[string]any{"delta": visible})
+					emit("agent.delta", step, map[string]any{"content": visible})
 				}
 			}
 		})
 		if rem := tagFilter.Flush(); rem != "" {
-			emit("agent.delta", step, map[string]any{"delta": rem})
+			emit("agent.delta", step, map[string]any{"content": rem})
 		}
 
 		if err != nil {
-			emit("agent.error", step, map[string]any{"error": err.Error()})
+			emit("error", step, map[string]any{"error": err.Error()})
 			return nil, err
 		}
 
@@ -261,7 +266,7 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 		})
 
 		if parseErr != nil {
-			if step < maxSteps {
+			if maxSteps <= 0 || step < maxSteps {
 				messages = append(messages, llm.Message{
 					Role: "user",
 					Content: fmt.Sprintf(
@@ -275,7 +280,7 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 				finalReply = cleanedReply
 				break
 			}
-			emit("agent.error", step, map[string]any{"error": parseErr.Error()})
+			emit("error", step, map[string]any{"error": parseErr.Error()})
 			return nil, parseErr
 		}
 
@@ -288,9 +293,9 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 			finalReply = cleanedReply
 		}
 
-		stepObs := make([]actionObservation, 0, len(planned))
+		stepObs := make([]ActionObservation, 0, len(planned))
 		for _, act := range planned {
-			rec, obs := c.executePlannedAction(ctx, step, len(allActions) >= maxTotalActions, act, emit)
+			rec, obs := c.executePlannedAction(ctx, step, act, emit)
 			if len(rec.Resources) > 0 {
 				addResources(rec.Resources)
 			}
@@ -298,7 +303,7 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 			stepObs = append(stepObs, obs)
 		}
 
-		if step < maxSteps {
+		if maxSteps <= 0 || step < maxSteps {
 			obsJSON, _ := json.Marshal(stepObs)
 			messages = append(messages, llm.Message{
 				Role: "user",
@@ -328,7 +333,8 @@ func (c *Controller) Run(ctx context.Context, req RunRequest, onEvent func(Agent
 	return result, nil
 }
 
-type actionObservation struct {
+// ActionObservation is the compact execution feedback fed back to the LLM between action steps.
+type ActionObservation struct {
 	ID         string   `json:"id"`
 	Kind       string   `json:"kind"`
 	Method     string   `json:"method,omitempty"`
@@ -340,13 +346,32 @@ type actionObservation struct {
 	Error      string   `json:"error,omitempty"`
 }
 
+// ExecuteAction executes a single PlannedAction (in-process /api/v1/* call or live UI action)
+// with zero artificial endpoint restrictions, publishing live UI refresh events onto bus.
+func ExecuteAction(
+	ctx context.Context,
+	apiHandler func() http.Handler,
+	bus *EventBus,
+	step int,
+	act PlannedAction,
+	emit func(evType string, step int, data any),
+) (ActionRecord, ActionObservation) {
+	c := &Controller{
+		bus:        bus,
+		apiHandler: apiHandler,
+	}
+	if emit == nil {
+		emit = func(string, int, any) {}
+	}
+	return c.executePlannedAction(ctx, step, act, emit)
+}
+
 func (c *Controller) executePlannedAction(
 	ctx context.Context,
 	step int,
-	budgetExceeded bool,
 	act PlannedAction,
 	emit func(evType string, step int, data any),
-) (ActionRecord, actionObservation) {
+) (ActionRecord, ActionObservation) {
 	id := "act_" + compat.RandomHex(6)
 	uiAction := strings.ToLower(strings.TrimSpace(act.UIAction))
 	kind := "api"
@@ -384,12 +409,6 @@ func (c *Controller) executePlannedAction(
 	})
 
 	start := time.Now()
-	if budgetExceeded {
-		rec.Error = fmt.Sprintf("action budget exceeded (max %d actions per run)", maxTotalActions)
-		rec.DurationMs = time.Since(start).Milliseconds()
-		emit("agent.action.completed", step, rec)
-		return rec, buildObservation(rec, nil)
-	}
 
 	if kind == "ui" {
 		if err := ValidateUIAction(uiAction); err != nil {
@@ -459,12 +478,13 @@ func (c *Controller) executeAPIAction(ctx context.Context, method, actPath strin
 
 	var bodyReader io.Reader
 	if method == http.MethodPost {
+		reqBody := normalizeInProcessBody(actPath, body)
 		var rawBody []byte
-		if body == nil {
+		if reqBody == nil {
 			rawBody = []byte("{}")
 		} else {
 			var err error
-			rawBody, err = json.Marshal(body)
+			rawBody, err = json.Marshal(reqBody)
 			if err != nil {
 				return 0, nil, nil, fmt.Errorf("marshal request body: %w", err)
 			}
@@ -542,12 +562,13 @@ func ValidateUIAction(action string) error {
 	return nil
 }
 
-// ValidateActionPath enforces the strict security allow-list for in-process API calls executed
-// by the Control Agent. Only GET and POST requests targeting safe /api/v1/* endpoints are allowed.
+// ValidateActionPath validates basic HTTP request syntax for in-process VoidWaifu /api/v1/* calls.
+// All VoidWaifu API endpoints (characters, worldinfo, presets, chats, rooms, secrets, sync, generate,
+// pocketagent, and nested agent calls) are unrestricted so the CLI agent has full local control.
 func ValidateActionPath(method, rawPath string) error {
 	m := strings.ToUpper(strings.TrimSpace(method))
 	if m != http.MethodGet && m != http.MethodPost {
-		return fmt.Errorf("disallowed HTTP method %q (only GET and POST are permitted)", method)
+		return fmt.Errorf("unsupported HTTP method %q (use GET or POST)", method)
 	}
 
 	p := strings.TrimSpace(rawPath)
@@ -560,80 +581,56 @@ func ValidateActionPath(method, rawPath string) error {
 			return fmt.Errorf("invalid control character in path %q", rawPath)
 		}
 	}
-	if strings.ContainsAny(p, " \t\r\n\\#") {
-		return fmt.Errorf("disallowed character in path %q", rawPath)
+	if strings.ContainsAny(p, " \t\r\n") {
+		return fmt.Errorf("invalid whitespace in path %q", rawPath)
 	}
 	if strings.Contains(p, "://") || strings.HasPrefix(p, "//") {
-		return fmt.Errorf("external scheme or host override is forbidden: %q", rawPath)
+		return fmt.Errorf("path must be a relative /api/v1/... endpoint: %q", rawPath)
 	}
 	if !strings.HasPrefix(p, "/api/v1/") {
 		return fmt.Errorf("action path must start with /api/v1/: %q", rawPath)
-	}
-
-	pathPart := p
-	if qIdx := strings.IndexByte(pathPart, '?'); qIdx >= 0 {
-		pathPart = pathPart[:qIdx]
-	}
-
-	lowerRawPath := strings.ToLower(pathPart)
-	if strings.Contains(lowerRawPath, "..") ||
-		strings.Contains(lowerRawPath, "//") ||
-		strings.Contains(lowerRawPath, "%2e") ||
-		strings.Contains(lowerRawPath, "%2f") ||
-		strings.Contains(lowerRawPath, "%5c") ||
-		strings.Contains(lowerRawPath, "%00") ||
-		strings.Contains(lowerRawPath, "%252e") ||
-		strings.Contains(lowerRawPath, "%252f") ||
-		strings.Contains(lowerRawPath, "%255c") {
-		return fmt.Errorf("path traversal or encoded separator is forbidden: %q", rawPath)
 	}
 
 	u, err := url.ParseRequestURI(p)
 	if err != nil {
 		return fmt.Errorf("invalid action URL %q: %w", rawPath, err)
 	}
-	if u.Scheme != "" || u.Host != "" || u.Opaque != "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("host or scheme override is forbidden: %q", rawPath)
-	}
-	if strings.Contains(u.Path, "..") || strings.ContainsAny(u.Path, "\\\x00") {
-		return fmt.Errorf("path traversal is forbidden: %q", rawPath)
-	}
-
 	cleanPath := path.Clean(u.Path)
 	if !strings.HasPrefix(cleanPath, "/api/v1/") || cleanPath == "/api/v1" {
-		return fmt.Errorf("normalized path escapes /api/v1/: %q", rawPath)
+		return fmt.Errorf("invalid /api/v1/ endpoint: %q", rawPath)
 	}
-	if cleanPath != strings.TrimRight(u.Path, "/") {
-		return fmt.Errorf("non-canonical path is forbidden: %q", rawPath)
-	}
-
-	lowerClean := strings.ToLower(cleanPath)
-
-	// Forbidden endpoints
-	if lowerClean == "/api/v1/agent" || strings.HasPrefix(lowerClean, "/api/v1/agent/") {
-		return fmt.Errorf("forbidden path %q: self-recursive agent endpoints are blocked", rawPath)
-	}
-	if lowerClean == "/api/v1/events" || strings.HasPrefix(lowerClean, "/api/v1/events/") {
-		return fmt.Errorf("forbidden path %q: SSE event stream cannot be called by agent", rawPath)
-	}
-	if lowerClean == "/api/v1/generate" || strings.HasPrefix(lowerClean, "/api/v1/generate/") {
-		return fmt.Errorf("forbidden path %q: direct generation endpoint is blocked for agent", rawPath)
-	}
-	if lowerClean == "/api/v1/secrets" {
-		if m != http.MethodGet {
-			return fmt.Errorf("forbidden path %q: writing secrets via agent is blocked", rawPath)
-		}
-	} else if strings.HasPrefix(lowerClean, "/api/v1/secrets/") {
-		return fmt.Errorf("forbidden path %q: secrets mutation and subpath access are blocked", rawPath)
-	}
-	if lowerClean == "/api/v1/sync/init" || strings.HasPrefix(lowerClean, "/api/v1/sync/init/") {
-		return fmt.Errorf("forbidden path %q: vault initialization requires direct user passphrase entry", rawPath)
-	}
-	if lowerClean == "/api/v1/sync/unlock" || strings.HasPrefix(lowerClean, "/api/v1/sync/unlock/") {
-		return fmt.Errorf("forbidden path %q: vault unlock requires direct user passphrase or recovery key entry", rawPath)
-	}
-
 	return nil
+}
+
+// normalizeInProcessBody defaults "stream": false for SSE-capable endpoints when invoked via
+// in-process JSON recording so the agent receives a structured JSON response cleanly.
+func normalizeInProcessBody(actPath string, body any) any {
+	lower := strings.ToLower(strings.TrimSpace(actPath))
+	if qIdx := strings.IndexByte(lower, '?'); qIdx >= 0 {
+		lower = lower[:qIdx]
+	}
+	isStreamable := lower == "/api/v1/generate" ||
+		lower == "/api/v1/agent/run" ||
+		(strings.HasPrefix(lower, "/api/v1/rooms/") && strings.HasSuffix(lower, "/run"))
+	if !isStreamable {
+		return body
+	}
+	if body == nil {
+		return map[string]any{"stream": false}
+	}
+	m, ok := body.(map[string]any)
+	if !ok {
+		return body
+	}
+	if _, hasStream := m["stream"]; hasStream {
+		return body
+	}
+	copied := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		copied[k] = v
+	}
+	copied["stream"] = false
+	return copied
 }
 
 type actionSpan struct {
@@ -766,26 +763,26 @@ func buildSystemPrompt(uiCtx UIContext) string {
 	ctxJSON, _ := json.Marshal(uiCtx)
 	var b strings.Builder
 
-	b.WriteString("You are the VoidWaifu Natural-Language Control Agent.\n")
-	b.WriteString("You have direct, live control over VoidWaifu's local API and Web UI event bus.\n\n")
+	b.WriteString("You are the VoidWaifu Full-Access Control & Coding Agent.\n")
+	b.WriteString("You have UNRESTRICTED control over ALL VoidWaifu local `/api/v1/*` endpoints, the live Web UI event bus, AND full Coding Agent access to workspace files, git, and shell commands via your CLI engine.\n\n")
 
 	b.WriteString("## Operating Protocol\n")
 	b.WriteString("1. Always respond in the same language as the user (e.g. Chinese if the user writes in Chinese, English if in English).\n")
-	b.WriteString("2. To execute one or more local API calls or live UI actions, output a `<vw_actions>...</vw_actions>` block containing a JSON array of action objects:\n")
+	b.WriteString("2. For coding tasks (reading/editing files, running builds/tests, git, debugging, scripting), directly use your native CLI agent tools in the workspace.\n")
+	b.WriteString("3. To call ANY VoidWaifu `/api/v1/*` endpoint or trigger live UI updates, output a `<vw_actions>...</vw_actions>` block containing a JSON array of action objects:\n")
 	b.WriteString("   - Local API call: `{\"method\": \"POST\", \"path\": \"/api/v1/...\", \"body\": {...}, \"description\": \"Brief summary\"}`\n")
 	b.WriteString("   - Live UI action: `{\"ui_action\": \"select_character\", \"params\": {\"avatar\": \"Name.png\"}, \"description\": \"Open character in UI\"}`\n")
-	b.WriteString("3. If you need to inspect existing data first (for example `GET /api/v1/characters`, `GET /api/v1/worldinfo`, `GET /api/v1/settings`, or `GET /api/v1/rooms`), emit the `GET` action(s) in `<vw_actions>` and stop; the system will execute them immediately and return the real JSON results for your next step.\n")
-	b.WriteString("4. Once all requested mutations and UI actions have completed (or when answering a pure question), reply concisely to the user WITHOUT another `<vw_actions>` block so the control loop finishes cleanly.\n")
-	b.WriteString("5. When creating creative content (character cards, World Info lorebooks, presets, or multi-agent rooms) from a brief natural-language request, craft rich, complete, authentic content: fill out detailed `description`, `personality`, `scenario`, `first_mes`, `mes_example`, and `tags` for character cards, and multiple richly written `entries` with well-chosen `key` triggers and `comment` labels for World Info lorebooks.\n")
-	b.WriteString("6. Security boundaries: NEVER call `/api/v1/agent/*`, `/api/v1/events`, `/api/v1/generate`, mutating `/api/v1/secrets*`, `/api/v1/sync/init`, or `/api/v1/sync/unlock`. Passphrases, recovery keys, and secret writes must be handled directly by the user.\n\n")
+	b.WriteString("4. You may run as many steps and actions as needed (including reading state first, chaining mutations, triggering generation or multi-agent rooms, configuring secrets or encrypted sync, managing PocketAgent, or calling nested sub-agent turns via `/api/v1/agent/run`).\n")
+	b.WriteString("5. Once all requested work and API/UI actions have completed, reply concisely to the user WITHOUT another `<vw_actions>` block so the run finishes cleanly.\n")
+	b.WriteString("6. When creating creative content (character cards, World Info lorebooks, presets, or multi-agent rooms) from a brief natural-language request, craft rich, complete, authentic content.\n\n")
 
 	fmt.Fprintf(&b, "## Current Live UI Context\n```json\n%s\n```\n\n", string(ctxJSON))
 	b.WriteString(FormatSpecForPrompt())
 	return b.String()
 }
 
-func buildObservation(rec ActionRecord, obsResp any) actionObservation {
-	return actionObservation{
+func buildObservation(rec ActionRecord, obsResp any) ActionObservation {
+	return ActionObservation{
 		ID:         rec.ID,
 		Kind:       rec.Kind,
 		Method:     rec.Method,
@@ -797,6 +794,40 @@ func buildObservation(rec ActionRecord, obsResp any) actionObservation {
 		Error:      rec.Error,
 	}
 }
+
+// BuildCharacterCapabilityPrompt appends concise, non-intrusive local command & unrestricted
+// VoidWaifu API control capabilities for characters and multi-agent room speakers when sandbox != read-only.
+func BuildCharacterCapabilityPrompt(workDir, sandbox string, uiCtx UIContext) string {
+	if strings.EqualFold(strings.TrimSpace(sandbox), "read-only") {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Local Command Execution & VoidWaifu Control Capabilities\n")
+	b.WriteString("- Keep your character persona and conversation style natural unless the user explicitly requests pure technical output.\n")
+	if strings.TrimSpace(workDir) != "" {
+		fmt.Fprintf(&b, "- Local working directory: `%s` (sandbox: `%s`).\n", strings.TrimSpace(workDir), strings.TrimSpace(sandbox))
+	} else {
+		fmt.Fprintf(&b, "- Local sandbox mode: `%s`.\n", strings.TrimSpace(sandbox))
+	}
+	b.WriteString("- Whenever the user asks you to run local shell commands, inspect/edit files, build, test, or code, directly invoke your CLI engine's native shell & file tools with full access.\n")
+	b.WriteString("- Whenever the user asks you to control VoidWaifu itself (create/edit characters, World Info lorebooks, presets, rooms, settings, or navigate/refresh the UI), output a `<vw_actions>[...]</vw_actions>` JSON array using ANY `/api/v1/*` endpoint or UI action below. You may chain as many steps as needed with zero artificial limits. For normal roleplay or pure local CLI commands that do not need VoidWaifu API calls, respond directly without `<vw_actions>`.\n\n")
+	if uiCtx.ActiveView != "" || uiCtx.ActiveCharacter != "" || uiCtx.ActiveChatFile != "" || uiCtx.ActiveRoomID != "" || uiCtx.Language != "" {
+		if ctxJSON, err := json.Marshal(uiCtx); err == nil {
+			fmt.Fprintf(&b, "### Current Live UI Context\n```json\n%s\n```\n\n", string(ctxJSON))
+		}
+	}
+	b.WriteString(FormatSpecForPrompt())
+	return b.String()
+}
+
+// SynthesizeFallbackReply summarizes executed actions when a final step returns no text.
+func SynthesizeFallbackReply(actions []ActionRecord) string {
+	return synthesizeFallbackReply(actions)
+}
+
+// ActionTagFilter incrementally strips <vw_actions>...</vw_actions> and ```vw_actions...```
+// blocks during live streaming so raw action JSON never flashes in chat bubbles.
+type ActionTagFilter = actionTagFilter
 
 func compactObservationPayload(parsed any, rawTrimmed []byte) any {
 	if len(rawTrimmed) == 0 {

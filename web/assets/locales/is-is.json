@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (valkvætt forskeyti)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (einnota leyndarendurheimtarlykill)",
   "workspace-write (Allow workspace edits only)": "workspace-write (Leyfa aðeins breytingar á vinnusvæði)",
-  "— Select from ${count} engine models —": "— Veldu úr ${count} líkönum vélar —"
+  "— Select from ${count} engine models —": "— Veldu úr ${count} líkönum vélar —",
+  "Error": "Villa",
+  "Inspect Payload": "Skoða gögn",
+  "Local Dir": "Staðbundin mappa",
+  "Local command execution permission": "Heimild fyrir staðbundnar skipanir",
+  "Full Access": "Fullur aðgangur",
+  "Workspace Write": "Skrifa í vinnusvæði",
+  "Read Only": "Aðeins lestur",
+  "Set working directory for local commands": "Velja vinnumöppu fyrir staðbundnar skipanir",
+  "Working Directory": "Vinnumappa",
+  "Local directory where characters execute commands (leave blank for server directory):": "Staðbundin mappa þar sem persónur keyra skipanir (tómt fyrir möppu þjóns):",
+  "Save": "Vista",
+  "Working directory set: ${path}": "Vinnumappa stillt: ${path}",
+  "Reset to server directory": "Endurstillt á möppu þjóns",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "Sjálfgefin mappa fyrir staðbundnar skipanir persóna og umboðsmanna (tómt fyrir möppu þjóns).",
+  "Default (Full Access)": "Sjálfgefið (Fullur aðgangur)",
+  "Local Command Permission": "Heimild staðbundinna skipana"
 }

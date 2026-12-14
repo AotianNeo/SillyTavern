@@ -352,8 +352,35 @@ func BuildAPISpec() APISpec {
 				Category: "rooms",
 				Summary:  "Clear all messages in a Multi-Agent Arena room.",
 			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/rooms/{id}/run",
+				Category: "rooms",
+				Summary:  "Execute one or more multi-agent conversation rounds inside a room (defaults to stream:false when called via agent).",
+				RequestBody: map[string]any{
+					"prompt":          "Topic or message for the agents",
+					"mode":            "autonomous | round_robin | natural | manual",
+					"rounds":          3,
+					"target_agent_id": "optional specific agent id",
+					"stream":          false,
+				},
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/generate",
+				Category: "generation",
+				Summary:  "Execute a character chat completion turn via the active CLI engine (codex/claude/grok/agy).",
+				RequestBody: map[string]any{
+					"character": "Name.png",
+					"chat_file": "optional chat.jsonl",
+					"prompt":    "User prompt text",
+					"provider":  "openai | anthropic | codex | claude | grok | agy",
+					"preset":    "optional preset name",
+					"stream":    false,
+				},
+			},
 
-			// CLI Engines, Secrets Summary, Encrypted Sync & PocketAgent
+			// CLI Engines, Secrets, Encrypted Sync, PocketAgent & Sub-Agent
 			{
 				Method:   "GET",
 				Path:     "/api/v1/engines",
@@ -364,13 +391,98 @@ func BuildAPISpec() APISpec {
 				Method:   "GET",
 				Path:     "/api/v1/secrets",
 				Category: "system",
-				Summary:  "List masked summaries of configured secret keys (read-only; writing secrets via agent is forbidden).",
+				Summary:  "List masked summaries of configured secret keys.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/secrets",
+				Category: "system",
+				Summary:  "Save or update an API key/secret in secrets.json.",
+				RequestBody: map[string]any{
+					"key":   "api_key_openai | api_key_claude | api_key_xai | api_key_custom",
+					"value": "secret value",
+					"label": "optional label",
+				},
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/secrets/delete",
+				Category: "system",
+				Summary:  "Delete a stored secret key.",
+				RequestBody: map[string]any{
+					"key": "api_key_openai",
+				},
 			},
 			{
 				Method:   "GET",
 				Path:     "/api/v1/sync/status",
 				Category: "sync",
 				Summary:  "Check Google Cloud zero-knowledge encrypted sync configuration and vault lock status.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/configure",
+				Category: "sync",
+				Summary:  "Configure Google Drive, GCS, or Local encrypted sync backend.",
+				RequestBody: map[string]any{
+					"provider":        "gdrive | gcs | local",
+					"include_secrets": false,
+					"gdrive":          map[string]any{"space": "appDataFolder"},
+					"gcs":             map[string]any{"bucket": "bucket-name", "prefix": "voidwaifu"},
+					"local":           map[string]any{"root_dir": "/path/to/mirror"},
+				},
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/init",
+				Category: "sync",
+				Summary:  "Initialize a new zero-knowledge post-quantum encrypted vault and return the one-time Recovery Key.",
+				RequestBody: map[string]any{
+					"passphrase": "vault passphrase",
+				},
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/unlock",
+				Category: "sync",
+				Summary:  "Unlock the encrypted sync vault with passphrase + recovery key.",
+				RequestBody: map[string]any{
+					"passphrase":   "vault passphrase",
+					"recovery_key": "vwk1-...",
+				},
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/lock",
+				Category: "sync",
+				Summary:  "Lock the encrypted sync vault and zeroize in-memory keys.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/push",
+				Category: "sync",
+				Summary:  "Encrypt and push local user data to Google Cloud / remote mirror.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/pull",
+				Category: "sync",
+				Summary:  "Pull, verify Ed25519 anti-rollback manifest, and decrypt remote data.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/sync",
+				Category: "sync",
+				Summary:  "Run bidirectional three-way encrypted sync.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/sync/rotate",
+				Category: "sync",
+				Summary:  "Rotate epoch with ML-KEM-768 + X25519 post-quantum heal and optional prior epoch purge.",
+				RequestBody: map[string]any{
+					"purge_prior": true,
+				},
 			},
 			{
 				Method:   "GET",
@@ -389,6 +501,15 @@ func BuildAPISpec() APISpec {
 				Path:     "/api/v1/pocketagent/config",
 				Category: "pocketagent",
 				Summary:  "Read the PocketAgent bridge YAML configuration.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/pocketagent/config",
+				Category: "pocketagent",
+				Summary:  "Save the PocketAgent bridge YAML configuration.",
+				RequestBody: map[string]any{
+					"content": "gateway:\n  port: 18790\n",
+				},
 			},
 			{
 				Method:   "POST",
@@ -411,13 +532,45 @@ func BuildAPISpec() APISpec {
 				Category: "pocketagent",
 				Summary:  "Stop the PocketAgent bridge subprocess.",
 			},
+			{
+				Method:   "GET",
+				Path:     "/api/v1/pocketagent/logs?lines=100",
+				Category: "pocketagent",
+				Summary:  "Tail recent PocketAgent gateway logs.",
+			},
+			{
+				Method:   "GET",
+				Path:     "/api/v1/agent/spec",
+				Category: "agent",
+				Summary:  "Read the live VoidWaifu API specification.",
+			},
+			{
+				Method:   "POST",
+				Path:     "/api/v1/agent/run",
+				Category: "agent",
+				Summary:  "Delegate a sub-task to another Control/Coding Agent run (supports different provider/model/work_dir).",
+				RequestBody: map[string]any{
+					"prompt":   "Sub-task instructions",
+					"provider": "codex | claude | grok | agy",
+					"work_dir": "optional working directory",
+					"sandbox":  "danger-full-access",
+					"stream":   false,
+				},
+			},
 		},
 		UIActions: []UIActionDoc{
 			{
 				Type:    "navigate",
 				Summary: "Switch the active VoidWaifu Web UI view.",
 				Params: map[string]any{
-					"view": "chat | rooms | characters | worldinfo | presets | sync | pocketagent",
+					"view": "thread | characters | worldinfo | presets | sync | pocketagent",
+				},
+			},
+			{
+				Type:    "select_thread",
+				Summary: "Switch the unified console directly to a specific thread by ID.",
+				Params: map[string]any{
+					"thread_id": "thr_...",
 				},
 			},
 			{

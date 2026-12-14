@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/compat"
 	"voidwaifu/internal/config"
 	"voidwaifu/internal/llm"
@@ -485,51 +487,221 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 		stream = preset.StreamOpenAI
 	}
 
-	// 4. Generate response with live item.delta streaming
-	genRes, err := e.LLM.Generate(ctx, llm.GenerateRequest{
-		Provider:         provider,
-		BaseURL:          baseURL,
-		APIKey:           apiKey,
-		Model:            model,
-		Messages:         built.Messages,
-		Temperature:      temp,
-		TopP:             topP,
-		MaxTokens:        built.MaxTokens,
-		FrequencyPenalty: freqPen,
-		PresencePenalty:  presPen,
-		Stop:             opts.Stop,
-		Stream:           stream,
-		Transport:        opts.Transport,
-		Sandbox:          opts.Sandbox,
-		ReasoningEffort:  opts.ReasoningEffort,
-		ExtraHeaders:     opts.ExtraHeaders,
-	}, func(delta llm.StreamDelta) {
-		if delta.Content == "" && delta.Reasoning == "" && delta.ToolEvent == "" {
-			return
+	// Resolve effective sandbox mode (default "danger-full-access") and working directory.
+	effectiveSandbox := strings.TrimSpace(opts.Sandbox)
+	effectiveWorkDir := strings.TrimSpace(opts.WorkDir)
+	if e.Store != nil && e.Store.Presets != nil {
+		if settings, sErr := e.Store.Presets.GetSettings(); sErr == nil && settings != nil {
+			if effectiveSandbox == "" {
+				effectiveSandbox = nestedString(settings, "sandbox")
+			}
+			if effectiveSandbox == "" {
+				effectiveSandbox = nestedString(settings, "oai_settings", "codex_sandbox")
+			}
+			if effectiveWorkDir == "" {
+				effectiveWorkDir = nestedString(settings, "work_dir")
+			}
+			if effectiveWorkDir == "" {
+				effectiveWorkDir = nestedString(settings, "oai_settings", "work_dir")
+			}
 		}
-		payload := map[string]any{
-			"content":   delta.Content,
-			"reasoning": delta.Reasoning,
-		}
-		if delta.ToolEvent != "" {
-			payload["tool_event"] = delta.ToolEvent
-		}
-		emit("item.delta", payload)
-	})
-	if err != nil {
-		return fail("generate", err)
 	}
-	if genRes.RoutedVia != "" {
-		routedVia = genRes.RoutedVia
+	if effectiveSandbox == "" {
+		effectiveSandbox = "danger-full-access"
+	}
+	if effectiveWorkDir == "" {
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			effectiveWorkDir = wd
+		}
 	}
 
+	// 4. Generate response with live item.delta streaming + unrestricted local command & API actions.
+	turnMessages := append([]llm.Message(nil), built.Messages...)
+	enableAPIControl := !strings.EqualFold(effectiveSandbox, "read-only") && e.APIHandler != nil
+	if enableAPIControl {
+		var uiCtx agent.UIContext
+		if opts.UIContext != nil {
+			uiCtx = *opts.UIContext
+		}
+		if capPrompt := agent.BuildCharacterCapabilityPrompt(effectiveWorkDir, effectiveSandbox, uiCtx); capPrompt != "" {
+			turnMessages = append([]llm.Message{{Role: "system", Content: capPrompt}}, turnMessages...)
+		}
+	}
+
+	maxSteps := opts.MaxActionSteps // <= 0 means unlimited
+	var (
+		finalContent   string
+		reasoningParts []string
+		toolEvents     []string
+		executedActs   []agent.ActionRecord
+		totalUsage     llm.Usage
+		finishReason   string
+		resolvedModel  = model
+	)
+
+	for step := 1; maxSteps <= 0 || step <= maxSteps; step++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fail("generate", ctxErr)
+		}
+
+		var tagFilter agent.ActionTagFilter
+		genRes, genErr := e.LLM.Generate(ctx, llm.GenerateRequest{
+			Provider:         provider,
+			BaseURL:          baseURL,
+			APIKey:           apiKey,
+			Model:            model,
+			Messages:         turnMessages,
+			Temperature:      temp,
+			TopP:             topP,
+			MaxTokens:        built.MaxTokens,
+			FrequencyPenalty: freqPen,
+			PresencePenalty:  presPen,
+			Stop:             opts.Stop,
+			Stream:           stream,
+			Transport:        opts.Transport,
+			Sandbox:          effectiveSandbox,
+			WorkDir:          effectiveWorkDir,
+			ReasoningEffort:  opts.ReasoningEffort,
+			ExtraHeaders:     opts.ExtraHeaders,
+		}, func(delta llm.StreamDelta) {
+			if delta.ToolEvent != "" {
+				toolEvents = append(toolEvents, delta.ToolEvent)
+			}
+			visible := delta.Content
+			if enableAPIControl && visible != "" {
+				visible = tagFilter.Feed(visible)
+			}
+			if visible == "" && delta.Reasoning == "" && delta.ToolEvent == "" {
+				return
+			}
+			payload := map[string]any{
+				"content":   visible,
+				"reasoning": delta.Reasoning,
+			}
+			if delta.ToolEvent != "" {
+				payload["tool_event"] = delta.ToolEvent
+			}
+			emit("item.delta", payload)
+		})
+		if enableAPIControl {
+			if rem := tagFilter.Flush(); rem != "" {
+				emit("item.delta", map[string]any{
+					"content":   rem,
+					"reasoning": "",
+				})
+			}
+		}
+		if genErr != nil {
+			return fail("generate", genErr)
+		}
+
+		if genRes.RoutedVia != "" {
+			routedVia = genRes.RoutedVia
+		}
+		if genRes.Model != "" {
+			resolvedModel = genRes.Model
+		}
+		if genRes.FinishReason != "" {
+			finishReason = genRes.FinishReason
+		}
+		totalUsage.PromptTokens += genRes.Usage.PromptTokens
+		totalUsage.CompletionTokens += genRes.Usage.CompletionTokens
+		totalUsage.TotalTokens += genRes.Usage.TotalTokens
+		if rText := strings.TrimSpace(genRes.Reasoning); rText != "" {
+			reasoningParts = append(reasoningParts, rText)
+		}
+
+		if !enableAPIControl {
+			finalContent = genRes.Content
+			break
+		}
+
+		planned, cleanedReply, parseErr := agent.ParseActions(genRes.Content)
+		turnMessages = append(turnMessages, llm.Message{
+			Role:    "assistant",
+			Content: genRes.Content,
+		})
+
+		if parseErr != nil {
+			if maxSteps <= 0 || step < maxSteps {
+				turnMessages = append(turnMessages, llm.Message{
+					Role: "user",
+					Content: fmt.Sprintf(
+						"[VoidWaifu Action Parse Error - Step %d]\nFailed to parse <vw_actions> JSON: %s\nPlease respond with a valid JSON array inside <vw_actions>...</vw_actions> or give your final response without <vw_actions>.",
+						step, parseErr.Error(),
+					),
+				})
+				continue
+			}
+			finalContent = cleanedReply
+			break
+		}
+
+		if len(planned) == 0 {
+			finalContent = cleanedReply
+			break
+		}
+
+		if cleanedReply != "" {
+			finalContent = cleanedReply
+		}
+
+		stepObs := make([]agent.ActionObservation, 0, len(planned))
+		for _, act := range planned {
+			rec, obs := agent.ExecuteAction(ctx, e.APIHandler, e.EventBus, step, act, func(evType string, st int, data any) {
+				mapped := ""
+				switch evType {
+				case "agent.action.started":
+					mapped = "action.started"
+				case "agent.action.completed":
+					mapped = "action.completed"
+				case "agent.ui_refresh":
+					mapped = "ui.refresh"
+				}
+				if mapped == "" {
+					return
+				}
+				if m, ok := data.(map[string]any); ok {
+					emit(mapped, m)
+				} else {
+					emit(mapped, map[string]any{"step": st, "action": data})
+				}
+			})
+			executedActs = append(executedActs, rec)
+			stepObs = append(stepObs, obs)
+		}
+
+		if maxSteps <= 0 || step < maxSteps {
+			obsJSON, _ := json.Marshal(stepObs)
+			turnMessages = append(turnMessages, llm.Message{
+				Role: "user",
+				Content: fmt.Sprintf(
+					"[VoidWaifu Action Execution Results - Step %d]\n%s\n\nInspect the results above. If additional VoidWaifu API calls or UI actions are needed, emit another <vw_actions> block. Otherwise, reply naturally to the user WITHOUT a <vw_actions> block.",
+					step, string(obsJSON),
+				),
+			})
+		}
+	}
+
+	if strings.TrimSpace(finalContent) == "" && len(executedActs) > 0 {
+		finalContent = agent.SynthesizeFallbackReply(executedActs)
+	}
+	combinedReasoning := strings.Join(reasoningParts, "\n\n")
+
 	// 5. item.completed
-	emit("item.completed", map[string]any{
+	itemCompletedPayload := map[string]any{
 		"role":          "assistant",
-		"content":       genRes.Content,
-		"reasoning":     genRes.Reasoning,
-		"finish_reason": genRes.FinishReason,
-	})
+		"content":       finalContent,
+		"reasoning":     combinedReasoning,
+		"finish_reason": finishReason,
+	}
+	if len(toolEvents) > 0 {
+		itemCompletedPayload["tool_events"] = toolEvents
+	}
+	if len(executedActs) > 0 {
+		itemCompletedPayload["actions"] = executedActs
+	}
+	emit("item.completed", itemCompletedPayload)
 
 	// 6. Persist messages unless ephemeral
 	saved := false
@@ -575,15 +747,25 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 		extra := map[string]any{
 			"api":        provider,
 			"routed_via": routedVia,
+			"sandbox":    effectiveSandbox,
 		}
-		if genRes.Model != "" {
-			extra["model"] = genRes.Model
+		if effectiveWorkDir != "" {
+			extra["work_dir"] = effectiveWorkDir
 		}
-		if genRes.Reasoning != "" {
-			extra["reasoning"] = genRes.Reasoning
+		if resolvedModel != "" {
+			extra["model"] = resolvedModel
 		}
-		if genRes.Usage.CompletionTokens > 0 {
-			extra["token_count"] = genRes.Usage.CompletionTokens
+		if combinedReasoning != "" {
+			extra["reasoning"] = combinedReasoning
+		}
+		if len(toolEvents) > 0 {
+			extra["tool_events"] = toolEvents
+		}
+		if len(executedActs) > 0 {
+			extra["actions"] = executedActs
+		}
+		if totalUsage.CompletionTokens > 0 {
+			extra["token_count"] = totalUsage.CompletionTokens
 		}
 
 		newMessages = append(newMessages, compat.ChatMessage{
@@ -591,8 +773,8 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 			IsUser:   false,
 			IsSystem: false,
 			SendDate: sendDate,
-			Mes:      genRes.Content,
-			Swipes:   []string{genRes.Content},
+			Mes:      finalContent,
+			Swipes:   []string{finalContent},
 			SwipeID:  0,
 			Extra:    extra,
 		})
@@ -619,7 +801,7 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 
 	// Optional last-message file output
 	if strings.TrimSpace(opts.OutputLastMessage) != "" {
-		if writeErr := compat.WriteFileAtomic(opts.OutputLastMessage, []byte(genRes.Content), 0o644); writeErr != nil {
+		if writeErr := compat.WriteFileAtomic(opts.OutputLastMessage, []byte(finalContent), 0o644); writeErr != nil {
 			return fail("output", fmt.Errorf("write output-last-message: %w", writeErr))
 		}
 	}
@@ -627,17 +809,12 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 	// 7. turn.completed
 	durMs := time.Since(turnStart).Milliseconds()
 	emit("turn.completed", map[string]any{
-		"usage":       genRes.Usage,
+		"usage":       totalUsage,
 		"duration_ms": durMs,
 		"saved":       saved,
 		"chat_file":   chatFileName,
 		"routed_via":  routedVia,
 	})
-
-	resolvedModel := genRes.Model
-	if resolvedModel == "" {
-		resolvedModel = model
-	}
 
 	return &ExecResult{
 		TurnID:          turnID,
@@ -648,10 +825,12 @@ func (e *Engine) RunTurn(ctx context.Context, opts ExecOptions, onEvent func(Eve
 		Provider:        provider,
 		Model:           resolvedModel,
 		RoutedVia:       routedVia,
-		Content:         genRes.Content,
-		Reasoning:       genRes.Reasoning,
-		FinishReason:    genRes.FinishReason,
-		Usage:           genRes.Usage,
+		Content:         finalContent,
+		Reasoning:       combinedReasoning,
+		ToolEvents:      toolEvents,
+		Actions:         executedActs,
+		FinishReason:    finishReason,
+		Usage:           totalUsage,
 		DurationMs:      durMs,
 		Saved:           saved,
 	}, nil

@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault（可选前缀）",
   "vwk1-... (one-time recovery secret key)": "vwk1-...（一次性恢复密钥）",
   "workspace-write (Allow workspace edits only)": "workspace-write（仅允许编辑工作区文件）",
-  "— Select from ${count} engine models —": "— 从 ${count} 个引擎模型中选择 —"
+  "— Select from ${count} engine models —": "— 从 ${count} 个引擎模型中选择 —",
+  "Error": "错误",
+  "Inspect Payload": "查看载荷",
+  "Local Dir": "本地目录",
+  "Local command execution permission": "本地命令执行权限",
+  "Full Access": "完全权限",
+  "Workspace Write": "工作区读写",
+  "Read Only": "仅只读",
+  "Set working directory for local commands": "设置本地命令执行的工作目录",
+  "Working Directory": "工作目录",
+  "Local directory where characters execute commands (leave blank for server directory):": "角色执行本地命令的目录（留空则使用服务端当前目录）：",
+  "Save": "保存",
+  "Working directory set: ${path}": "工作目录已设置为：${path}",
+  "Reset to server directory": "已恢复为服务端当前目录",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "角色与 Agent 执行本地命令的默认目录（留空则使用服务端当前目录）。",
+  "Default (Full Access)": "默认（完全权限）",
+  "Local Command Permission": "本地命令权限"
 }

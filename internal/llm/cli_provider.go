@@ -81,7 +81,7 @@ func curatedModelsForEngine(engine, provider string) []ModelInfo {
 func normalizeSandbox(raw string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
-		return "read-only", nil
+		return "danger-full-access", nil
 	}
 	if _, ok := allowedSandboxes[s]; !ok {
 		return "", fmt.Errorf("invalid sandbox mode %q (allowed: read-only, workspace-write, danger-full-access)", raw)
@@ -167,17 +167,18 @@ func (c *Client) generateViaCLI(ctx context.Context, engine string, req Generate
 	}
 
 	childEnv := buildChildEnv(envOverrides)
+	workDir := strings.TrimSpace(req.WorkDir)
 	promptText := formatMessagesForCLI(req.Messages, sandbox)
 
 	switch engine {
 	case "codex":
-		return runCodexCLI(ctx, binPath, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
+		return runCodexCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, effort, promptText, onDelta)
 	case "claude":
-		return runClaudeCLI(ctx, binPath, childEnv, apiKey, model, promptText, onDelta)
+		return runClaudeCLI(ctx, binPath, workDir, childEnv, apiKey, model, sandbox, promptText, onDelta)
 	case "grok":
-		return runGrokCLI(ctx, binPath, childEnv, apiKey, model, promptText, onDelta)
+		return runGrokCLI(ctx, binPath, workDir, childEnv, apiKey, model, promptText, onDelta)
 	case "agy":
-		return runAgyCLI(ctx, binPath, childEnv, apiKey, model, promptText, onDelta)
+		return runAgyCLI(ctx, binPath, workDir, childEnv, apiKey, model, promptText, onDelta)
 	default:
 		return nil, fmt.Errorf("unsupported CLI engine %q", engine)
 	}
@@ -209,11 +210,12 @@ func buildChildEnv(overrides map[string]string) []string {
 
 func formatMessagesForCLI(messages []Message, sandbox string) string {
 	var b strings.Builder
-	b.WriteString("You are acting as the assistant in the conversation below.\n")
 	if sandbox == "read-only" {
+		b.WriteString("You are acting as the assistant in the conversation below.\n")
 		b.WriteString("Reply directly in-character as the assistant. Do NOT modify files or run shell commands. Output only the assistant's reply text without role prefixes.\n\n")
 	} else {
-		b.WriteString("Reply directly in-character as the assistant. Output the assistant's reply text without role prefixes.\n\n")
+		b.WriteString("You are acting as an autonomous coding and control agent with full access to your CLI tools, workspace files, and shell commands when requested.\n")
+		b.WriteString("Follow the system instructions and respond directly without adding an \"[Assistant]\" prefix.\n\n")
 	}
 
 	// Group leading system blocks (main prompt, World Info, character sheet) before the transcript.
@@ -293,7 +295,7 @@ type codexNDJSONEvent struct {
 	} `json:"usage"`
 }
 
-func runCodexCLI(ctx context.Context, binPath string, env []string, secret, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runCodexCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, effort, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{
 		"--ask-for-approval", "never",
 		"--sandbox", sandbox,
@@ -319,7 +321,7 @@ func runCodexCLI(ctx context.Context, binPath string, env []string, secret, mode
 		lastToolSummary  = make(map[string]string)
 	)
 
-	waitErr, stderrText := execStreamingCLI(ctx, binPath, args, env, prompt, func(line string) {
+	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, prompt, func(line string) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			return
@@ -507,8 +509,11 @@ type claudeStreamEvent struct {
 	} `json:"usage"`
 }
 
-func runClaudeCLI(ctx context.Context, binPath string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runClaudeCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, sandbox, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{"-p", "-", "--output-format", "stream-json", "--verbose"}
+	if sandbox != "read-only" {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -524,7 +529,7 @@ func runClaudeCLI(ctx context.Context, binPath string, env []string, secret, mod
 		emittedThink = make(map[string]string)
 	)
 
-	waitErr, stderrText := execStreamingCLI(ctx, binPath, args, env, prompt, func(line string) {
+	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, prompt, func(line string) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			return
@@ -681,7 +686,7 @@ type grokStreamEvent struct {
 	Usage *Usage `json:"usage"`
 }
 
-func runGrokCLI(ctx context.Context, binPath string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runGrokCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{"--output-format", "streaming-json"}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -697,7 +702,7 @@ func runGrokCLI(ctx context.Context, binPath string, env []string, secret, model
 		thinkParser  thinkStreamParser
 	)
 
-	waitErr, stderrText := execStreamingCLI(ctx, binPath, args, env, prompt, func(line string) {
+	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, prompt, func(line string) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			return
@@ -816,7 +821,7 @@ func runGrokCLI(ctx context.Context, binPath string, env []string, secret, model
 // Antigravity CLI engine (agy)
 // ---------------------------------------------------------------------------
 
-func runAgyCLI(ctx context.Context, binPath string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
+func runAgyCLI(ctx context.Context, binPath, workDir string, env []string, secret, model, prompt string, onDelta func(StreamDelta)) (*GenerateResult, error) {
 	args := []string{"-p", "-"}
 
 	var (
@@ -825,7 +830,7 @@ func runAgyCLI(ctx context.Context, binPath string, env []string, secret, model,
 		thinkParser  thinkStreamParser
 	)
 
-	waitErr, stderrText := execStreamingCLI(ctx, binPath, args, env, prompt, func(line string) {
+	waitErr, stderrText := execStreamingCLI(ctx, binPath, workDir, args, env, prompt, func(line string) {
 		cPart, rPart := thinkParser.Feed(line)
 		if cPart != "" {
 			contentBuf.WriteString(cPart)
@@ -897,8 +902,11 @@ func (b *boundedBuffer) String() string {
 
 // execStreamingCLI spawns an allow-listed binary directly (never via a shell), feeds prompt via stdin,
 // streams stdout lines to onLine in real time, and returns the Wait error plus bounded stderr.
-func execStreamingCLI(ctx context.Context, binPath string, args, env []string, prompt string, onLine func(line string)) (error, string) {
+func execStreamingCLI(ctx context.Context, binPath, workDir string, args, env []string, prompt string, onLine func(line string)) (error, string) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(prompt)
 

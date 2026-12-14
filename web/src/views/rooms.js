@@ -18,6 +18,7 @@ import {
   getUserName,
 } from '../state.js';
 import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../markdown.js';
+import { buildToolEventsBlock, buildActionCardsBlock, upsertActionRecord } from '../tool_cards.js';
 import { normalizeEngineStatus } from './presets.js';
 import { t } from '../i18n.js';
 
@@ -141,6 +142,8 @@ function normalizeRoom(raw) {
     chat_id: String(src.chat_id || ''),
     max_auto_rounds: Number(src.max_auto_rounds) || 4,
     allow_self_reply: Boolean(src.allow_self_reply),
+    work_dir: String(src.work_dir || ''),
+    sandbox: String(src.sandbox || ''),
     created_at: String(src.created_at || ''),
     updated_at: String(src.updated_at || ''),
   };
@@ -562,6 +565,8 @@ export function createRoomsView() {
       chat_id: isNewRoom ? '' : draftRoom.chat_id,
       max_auto_rounds: Math.max(1, Math.min(20, Number(draftRoom.max_auto_rounds) || 4)),
       allow_self_reply: Boolean(draftRoom.allow_self_reply),
+      work_dir: String(draftRoom.work_dir || '').trim(),
+      sandbox: String(draftRoom.sandbox || '').trim(),
     };
 
     try {
@@ -726,9 +731,17 @@ export function createRoomsView() {
       mode: modeOverride || undefined,
       target_agent_id: targetAgentId || undefined,
       rounds: forceRounds > 0 ? forceRounds : (roundsOverride > 0 ? roundsOverride : undefined),
+      work_dir: activeRoom.work_dir || store.settings?.work_dir || store.settings?.oai_settings?.work_dir || undefined,
+      sandbox: activeRoom.sandbox || store.settings?.sandbox || store.settings?.oai_settings?.codex_sandbox || 'danger-full-access',
+      ui_context: {
+        active_view: store.view,
+        active_room_id: activeRoom.id,
+        theme: document.documentElement.dataset.theme || 'light',
+        language: document.documentElement.lang || 'en',
+      },
     };
 
-    let activeTurn = null; // { idx, msg, node, bodyEl, accContent, accReasoning, rafId }
+    let activeTurn = null; // { idx, msg, node, bodyEl, accContent, accReasoning, accToolEvents, accActions, rafId }
     let streamErr = null;
 
     const flushActiveTurn = (isStreamingNow = true) => {
@@ -739,6 +752,8 @@ export function createRoomsView() {
       activeTurn.msg.extra = {
         ...(activeTurn.msg.extra || {}),
         reasoning: activeTurn.accReasoning,
+        tool_events: activeTurn.accToolEvents.length > 0 ? activeTurn.accToolEvents : undefined,
+        actions: activeTurn.accActions.length > 0 ? activeTurn.accActions : undefined,
       };
       populateRoomMessageBody(activeTurn.bodyEl, activeTurn.msg, isStreamingNow);
       if (shouldFollow) {
@@ -759,11 +774,17 @@ export function createRoomsView() {
         activeTurn.rafId = 0;
       }
       if (summary) {
-        if (typeof summary.content === 'string' && summary.content.length >= activeTurn.accContent.length) {
+        if (typeof summary.content === 'string' && summary.content.length > 0) {
           activeTurn.accContent = summary.content;
         }
         if (typeof summary.reasoning === 'string' && summary.reasoning.length >= activeTurn.accReasoning.length) {
           activeTurn.accReasoning = summary.reasoning;
+        }
+        if (Array.isArray(summary.tool_events) && summary.tool_events.length > 0) {
+          activeTurn.accToolEvents = summary.tool_events;
+        }
+        if (Array.isArray(summary.actions) && summary.actions.length > 0) {
+          activeTurn.accActions = summary.actions;
         }
         if (summary.model) activeTurn.msg.extra.model = summary.model;
         if (summary.duration_ms) activeTurn.msg.extra.duration_ms = summary.duration_ms;
@@ -775,6 +796,8 @@ export function createRoomsView() {
       activeTurn.msg.extra = {
         ...(activeTurn.msg.extra || {}),
         reasoning: activeTurn.accReasoning,
+        tool_events: activeTurn.accToolEvents.length > 0 ? activeTurn.accToolEvents : undefined,
+        actions: activeTurn.accActions.length > 0 ? activeTurn.accActions : undefined,
       };
 
       const freshNode = buildRoomMessageNode(activeTurn.msg, activeTurn.idx, false);
@@ -835,6 +858,8 @@ export function createRoomsView() {
               bodyEl,
               accContent: '',
               accReasoning: '',
+              accToolEvents: [],
+              accActions: [],
               rafId: 0,
             };
 
@@ -848,6 +873,15 @@ export function createRoomsView() {
             if (!activeTurn) return;
             if (typeof data.content === 'string') activeTurn.accContent += data.content;
             if (typeof data.reasoning === 'string') activeTurn.accReasoning += data.reasoning;
+            if (data.tool_event) activeTurn.accToolEvents.push(data.tool_event);
+            scheduleActiveTurnFlush();
+          } else if (type === 'agent.action.started') {
+            if (!activeTurn) return;
+            activeTurn.accActions = upsertActionRecord(activeTurn.accActions, data, false);
+            scheduleActiveTurnFlush();
+          } else if (type === 'agent.action.completed') {
+            if (!activeTurn) return;
+            activeTurn.accActions = upsertActionRecord(activeTurn.accActions, data, true);
             scheduleActiveTurnFlush();
           } else if (type === 'agent.turn.completed') {
             finalizeActiveTurn(data);
@@ -1059,9 +1093,19 @@ export function createRoomsView() {
       );
     }
 
+    const toolBlock = buildToolEventsBlock(msg.extra?.tool_events);
+    if (toolBlock) {
+      frag.appendChild(toolBlock);
+    }
+
+    const actionsBlock = buildActionCardsBlock(msg.extra?.actions);
+    if (actionsBlock) {
+      frag.appendChild(actionsBlock);
+    }
+
     if (displayText) {
       frag.appendChild(renderMarkdown(displayText));
-    } else if (isStreamingNow) {
+    } else if (isStreamingNow && !toolBlock && !actionsBlock) {
       frag.appendChild(el('span', { className: 'vw-field-hint', textContent: t('Thinking...') }));
     }
 
@@ -1322,6 +1366,32 @@ export function createRoomsView() {
       draftRoom.allow_self_reply = allowSelfChk.checked;
     });
 
+    const roomSandboxSel = el('select', { className: 'vw-select vw-mono' });
+    const currentRoomSandbox = draftRoom.sandbox || '';
+    for (const optDef of [
+      { value: '', label: t('Default (Full Access)') },
+      { value: 'danger-full-access', label: t('Full Access') },
+      { value: 'workspace-write', label: t('Workspace Write') },
+      { value: 'read-only', label: t('Read Only') },
+    ]) {
+      const opt = el('option', { value: optDef.value, textContent: optDef.label });
+      if (optDef.value === currentRoomSandbox) opt.selected = true;
+      roomSandboxSel.appendChild(opt);
+    }
+    roomSandboxSel.addEventListener('change', () => {
+      draftRoom.sandbox = roomSandboxSel.value;
+    });
+
+    const roomWorkDirIn = el('input', {
+      type: 'text',
+      className: 'vw-input vw-mono',
+      value: draftRoom.work_dir || '',
+      placeholder: store.settings?.work_dir || store.health?.cwd || '/path/to/workspace',
+    });
+    roomWorkDirIn.addEventListener('input', () => {
+      draftRoom.work_dir = roomWorkDirIn.value;
+    });
+
     // Shared World Info Lorebooks checkboxes
     const worldsWrap = el('div', { className: 'vw-row-wrap' });
     if (store.worlds.length === 0) {
@@ -1352,6 +1422,12 @@ export function createRoomsView() {
           el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Max Auto Rounds') }), maxRoundsIn),
         ),
         el('label', { className: 'vw-toggle' }, allowSelfChk, t('Allow consecutive self-replies')),
+        el(
+          'div',
+          { className: 'vw-grid-2' },
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Local Command Permission') }), roomSandboxSel),
+          el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Working Directory') }), roomWorkDirIn),
+        ),
         el('div', { className: 'vw-field' }, el('label', { className: 'vw-field-label', textContent: t('Shared World Info Books') }), worldsWrap),
       ),
     );

@@ -23,7 +23,6 @@ import { createWorldInfoView } from './views/worldinfo.js';
 import { createPresetsView, normalizeSecretsList, normalizeEngineStatus } from './views/presets.js';
 import { createSyncView } from './views/sync.js';
 import { createPocketAgentView } from './views/pocketagent.js';
-import { createAgentDrawer } from './views/agent_drawer.js';
 
 function getNavItems() {
   return [
@@ -166,63 +165,15 @@ async function boot() {
     onClick: () => focusQuickFilter(),
   });
 
-  const agentToggleDot = el('span', { className: 'vw-agent-toggle-dot', 'aria-hidden': 'true' });
-  const agentToggleText = el('span', { textContent: `✦ ${t('AI Agent')}` });
-  const agentToggleBtn = el('button', {
-    type: 'button',
-    className: 'vw-btn vw-btn-sm vw-agent-toggle-btn',
-    dataset: { testid: 'agent-toggle-btn' },
-    title: t('Toggle AI Control Agent (Cmd/Ctrl+J)'),
-    'aria-expanded': 'false',
-    onClick: () => toggleAgentDrawer(),
-  }, agentToggleDot, agentToggleText);
-
   const topbar = el(
     'header',
     { className: 'vw-topbar' },
     el('div', { className: 'vw-topbar-left' }, mobileMenuBtn, brand),
     nav,
-    el('div', { className: 'vw-topbar-right' }, agentToggleBtn, langSelect, themeBtn, quickJumpBtn, statusPill),
+    el('div', { className: 'vw-topbar-right' }, langSelect, themeBtn, quickJumpBtn, statusPill),
   );
 
   const workspace = el('div', { className: 'vw-workspace' });
-
-  let agentDrawer = null;
-
-  function setAgentDrawerOpen(open) {
-    const next = Boolean(open);
-    store.agentDrawerOpen = next;
-    appRoot.classList.toggle('vw-agent-open', next);
-    if (agentDrawer) {
-      agentDrawer.setOpen(next);
-    } else {
-      emitState('agent');
-    }
-  }
-
-  function toggleAgentDrawer() {
-    setAgentDrawerOpen(!store.agentDrawerOpen);
-  }
-
-  function updateAgentToggleUI() {
-    const isOpen = Boolean(store.agentDrawerOpen);
-    const isBusy = Boolean(store.agentBusy);
-    agentToggleBtn.classList.toggle('is-active', isOpen);
-    agentToggleBtn.classList.toggle('is-busy', isBusy);
-    agentToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    appRoot.classList.toggle('vw-agent-open', isOpen);
-  }
-
-  function getUIContext() {
-    return {
-      active_view: store.view,
-      active_character: store.activeCharacterAvatar || '',
-      active_chat_file: store.activeChatFile || '',
-      active_room_id: store.activeRoomId || '',
-      theme: currentTheme,
-      language: getLanguage(),
-    };
-  }
 
   // ============================================================
   // Live Resource Auto-Refresh & UI Action Executor
@@ -763,14 +714,7 @@ async function boot() {
     }
   }
 
-  agentDrawer = createAgentDrawer({
-    getUIContext,
-    onRefreshResources: refreshResources,
-    onUIAction: executeUIAction,
-    onClose: () => setAgentDrawerOpen(false),
-  });
-
-  appRoot.replaceChildren(topbar, workspace, agentDrawer.root);
+  appRoot.replaceChildren(topbar, workspace);
 
   // ============================================================
   // View Mounting & Live i18n Re-Labeling
@@ -836,8 +780,6 @@ async function boot() {
     themeBtn.title = t('Toggle Light / Dark theme');
     themeBtn.textContent = currentTheme === 'light' ? `☾ ${t('Dark')}` : `☀ ${t('Light')}`;
     quickJumpBtn.title = t('Quick character filter (Cmd/Ctrl+K)');
-    agentToggleBtn.title = t('Toggle AI Control Agent (Cmd/Ctrl+J)');
-    agentToggleText.textContent = `✦ ${t('AI Agent')}`;
     langSelect.setAttribute('aria-label', t('Language'));
     langSelect.title = t('Language');
     langSelect.value = getLanguage();
@@ -856,27 +798,21 @@ async function boot() {
     });
   }
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+J)
+  // Global keyboard shortcut (Cmd/Ctrl+K quick character filter)
   document.addEventListener('keydown', (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
       ev.preventDefault();
       focusQuickFilter();
-    } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'j') {
-      ev.preventDefault();
-      toggleAgentDrawer();
     }
   });
 
   onState('view', () => mountView(store.view));
   onState('streaming', updateHealthBadge);
   onState('health', updateHealthBadge);
-  onState('agent', updateAgentToggleUI);
   onLanguageChange(() => {
     updateTopbarLabels();
     mountView(store.view);
   });
-
-  updateAgentToggleUI();
 
   // Subscribe to backend live SSE resource & UI action bus (/api/v1/events)
   const unsubscribeLiveEvents = api.subscribeLiveEvents((ev) => {
@@ -912,6 +848,7 @@ async function boot() {
     if (healthR.status === 'fulfilled') {
       store.health.ok = true;
       store.health.status = healthR.value?.status || 'ok';
+      store.health.cwd = healthR.value?.cwd || '';
     } else {
       store.health.ok = false;
       store.health.status = 'offline';

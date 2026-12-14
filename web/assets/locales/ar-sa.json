@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (بادئة اختيارية)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (مفتاح استرداد سري لمرة واحدة)",
   "workspace-write (Allow workspace edits only)": "workspace-write (السماح بتعديلات مساحة العمل فقط)",
-  "— Select from ${count} engine models —": "— اختر من بين ${count} نماذج للمحرك —"
+  "— Select from ${count} engine models —": "— اختر من بين ${count} نماذج للمحرك —",
+  "Error": "خطأ",
+  "Inspect Payload": "فحص الحمولة",
+  "Local Dir": "المجلد المحلي",
+  "Local command execution permission": "إذن تنفيذ الأوامر المحلية",
+  "Full Access": "وصول كامل",
+  "Workspace Write": "كتابة في مساحة العمل",
+  "Read Only": "قراءة فقط",
+  "Set working directory for local commands": "تعيين مجلد العمل للأوامر المحلية",
+  "Working Directory": "مجلد العمل",
+  "Local directory where characters execute commands (leave blank for server directory):": "المجلد المحلي الذي تنفّذ فيه الشخصيات الأوامر (اتركه فارغاً لمجلد الخادم):",
+  "Save": "حفظ",
+  "Working directory set: ${path}": "تم تعيين مجلد العمل: ${path}",
+  "Reset to server directory": "تمت إعادة التعيين إلى مجلد الخادم",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "المجلد الافتراضي للأوامر المحلية التي تنفّذها الشخصيات والوكلاء (اتركه فارغاً لمجلد الخادم).",
+  "Default (Full Access)": "افتراضي (وصول كامل)",
+  "Local Command Permission": "إذن الأوامر المحلية"
 }

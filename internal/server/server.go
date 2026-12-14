@@ -129,9 +129,14 @@ func New(opts Options) *Server {
 		devWebDir: strings.TrimSpace(opts.DevWebDir),
 		startTime: time.Now(),
 	}
-	s.agentCtrl = agent.NewController(llmClient, eventBus, func() http.Handler {
+	handlerGetter := func() http.Handler {
 		return s.handler
-	})
+	}
+	s.agentCtrl = agent.NewController(llmClient, eventBus, handlerGetter)
+	if s.engine != nil {
+		s.engine.EventBus = eventBus
+		s.engine.APIHandler = handlerGetter
+	}
 
 	if s.devWebDir == "" {
 		s.initStaticCache()
@@ -315,6 +320,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil && s.store.Dirs != nil {
 		userHandle = s.store.Dirs.Handle
 	}
+	cwd, _ := os.Getwd()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"status":    "ok",
@@ -322,6 +328,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version":   config.AppVersion,
 		"uptime_ms": time.Since(s.startTime).Milliseconds(),
 		"data_root": s.cfg.DataRoot,
+		"cwd":       cwd,
 		"user":      userHandle,
 	})
 }

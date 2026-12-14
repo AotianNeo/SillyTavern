@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault（選填前綴）",
   "vwk1-... (one-time recovery secret key)": "vwk1-...（一次性還原金鑰）",
   "workspace-write (Allow workspace edits only)": "workspace-write（僅允許編輯工作區檔案）",
-  "— Select from ${count} engine models —": "— 從 ${count} 個引擎模型中選擇 —"
+  "— Select from ${count} engine models —": "— 從 ${count} 個引擎模型中選擇 —",
+  "Error": "錯誤",
+  "Inspect Payload": "檢視載荷",
+  "Local Dir": "本機目錄",
+  "Local command execution permission": "本機命令執行權限",
+  "Full Access": "完整權限",
+  "Workspace Write": "工作區讀寫",
+  "Read Only": "僅唯讀",
+  "Set working directory for local commands": "設定本機命令執行的工作目錄",
+  "Working Directory": "工作目錄",
+  "Local directory where characters execute commands (leave blank for server directory):": "角色執行本機命令的目錄（留空則使用伺服器目前目錄）：",
+  "Save": "儲存",
+  "Working directory set: ${path}": "工作目錄已設定為：${path}",
+  "Reset to server directory": "已重設為伺服器目前目錄",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "角色與 Agent 執行本機命令的預設目錄（留空則使用伺服器目前目錄）。",
+  "Default (Full Access)": "預設（完整權限）",
+  "Local Command Permission": "本機命令權限"
 }

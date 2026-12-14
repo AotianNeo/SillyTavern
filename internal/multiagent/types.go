@@ -3,6 +3,7 @@ package multiagent
 import (
 	"strings"
 
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/compat"
 	"voidwaifu/internal/llm"
 )
@@ -30,13 +31,16 @@ const (
 
 // Standard lifecycle event types emitted through RoomEvent.Type.
 const (
-	EventRoomStarted        = "room.started"
-	EventAgentTurnStarted   = "agent.turn.started"
-	EventAgentDelta         = "agent.delta"
-	EventAgentTurnCompleted = "agent.turn.completed"
-	EventRoomSaved          = "room.saved"
-	EventRoomCompleted      = "room.completed"
-	EventError              = "error"
+	EventRoomStarted          = "room.started"
+	EventAgentTurnStarted     = "agent.turn.started"
+	EventAgentDelta           = "agent.delta"
+	EventAgentActionStarted   = "agent.action.started"
+	EventAgentActionCompleted = "agent.action.completed"
+	EventAgentUIRefresh       = "agent.ui_refresh"
+	EventAgentTurnCompleted   = "agent.turn.completed"
+	EventRoomSaved            = "room.saved"
+	EventRoomCompleted        = "room.completed"
+	EventError                = "error"
 )
 
 const (
@@ -88,6 +92,8 @@ type Room struct {
 	ChatID         string             `json:"chat_id"`
 	MaxAutoRounds  int                `json:"max_auto_rounds"` // safety cap (default 4, max 20)
 	AllowSelfReply bool               `json:"allow_self_reply"`
+	WorkDir        string             `json:"work_dir,omitempty"`
+	Sandbox        string             `json:"sandbox,omitempty"`
 	CreatedAt      string             `json:"created_at"`
 	UpdatedAt      string             `json:"updated_at"`
 }
@@ -113,6 +119,10 @@ type RunOptions struct {
 	ModelOverride    string            `json:"model_override,omitempty"`
 	BaseURLOverride  string            `json:"base_url_override,omitempty"`
 	APIKeyOverride   string            `json:"api_key_override,omitempty"`
+	WorkDir          string            `json:"work_dir,omitempty"`
+	Sandbox          string            `json:"sandbox,omitempty"`
+	UIContext        *agent.UIContext  `json:"ui_context,omitempty"`
+	MaxActionSteps   int               `json:"max_action_steps,omitempty"` // <= 0 means unlimited
 }
 
 // RoomEvent is a structured streaming event emitted during a multi-agent orchestration run.
@@ -134,10 +144,12 @@ type AgentTurnSummary struct {
 	AgentName  string      `json:"agent_name"`
 	Driver     AgentDriver `json:"driver"`
 	Model      string      `json:"model,omitempty"`
-	Content    string      `json:"content"`
-	Reasoning  string      `json:"reasoning,omitempty"`
-	DurationMs int64       `json:"duration_ms"`
-	Usage      llm.Usage   `json:"usage,omitempty"`
+	Content    string               `json:"content"`
+	Reasoning  string               `json:"reasoning,omitempty"`
+	ToolEvents []string             `json:"tool_events,omitempty"`
+	Actions    []agent.ActionRecord `json:"actions,omitempty"`
+	DurationMs int64                `json:"duration_ms"`
+	Usage      llm.Usage            `json:"usage,omitempty"`
 }
 
 // RunResult summarizes a completed multi-agent orchestration run.

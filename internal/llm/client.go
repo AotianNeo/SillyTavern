@@ -32,6 +32,7 @@ type GenerateRequest struct {
 	Stream           bool              `json:"stream"`
 	Transport        string            `json:"transport,omitempty"`
 	Sandbox          string            `json:"sandbox,omitempty"`
+	WorkDir          string            `json:"work_dir,omitempty"`
 	ReasoningEffort  string            `json:"reasoning_effort,omitempty"`
 	ExtraHeaders     map[string]string `json:"extra_headers,omitempty"`
 }

@@ -22,6 +22,7 @@ import {
   getActivePresetName,
 } from '../state.js';
 import { renderMarkdown, renderReasoningDetails, extractInlineThink } from '../markdown.js';
+import { buildToolEventsBlock, buildActionCardsBlock, upsertActionRecord } from '../tool_cards.js';
 import { t } from '../i18n.js';
 
 const SYNC_TAIL_COUNT = 40;
@@ -87,9 +88,17 @@ function resolveConnectionConfig() {
     }
   }
   const baseUrl = oai.custom_url || oai.reverse_proxy || s.base_url || '';
-  const sandbox = s.sandbox || oai.codex_sandbox || 'read-only';
+  const sandbox = s.sandbox || oai.codex_sandbox || 'danger-full-access';
+  const workDir = s.work_dir || oai.work_dir || '';
   const reasoningEffort = s.reasoning_effort || oai.reasoning_effort || '';
-  return { provider, model, baseUrl, sandbox, reasoningEffort };
+  return { provider, model, baseUrl, sandbox, workDir, reasoningEffort };
+}
+
+function formatDirLabel(dirPath) {
+  const clean = String(dirPath || '').replace(/[\\/]+$/, '');
+  if (!clean) return t('Local Dir');
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean;
 }
 
 /**
@@ -228,6 +237,61 @@ export function createChatView() {
   const headerMsgCount = el('span', { className: 'vw-pill vw-pill-cyan', textContent: t('${count} msgs', { count: 0 }) });
   const headerFile = el('div', { className: 'vw-chat-header-file', textContent: t('No chat loaded') });
 
+  const sandboxSelect = el('select', {
+    className: 'vw-select vw-chat-sandbox-select vw-mono',
+    dataset: { testid: 'chat-sandbox-select' },
+    title: t('Local command execution permission'),
+    'aria-label': t('Local command execution permission'),
+  });
+  for (const optDef of [
+    { value: 'danger-full-access', label: t('Full Access') },
+    { value: 'workspace-write', label: t('Workspace Write') },
+    { value: 'read-only', label: t('Read Only') },
+  ]) {
+    sandboxSelect.appendChild(el('option', { value: optDef.value, textContent: optDef.label }));
+  }
+  sandboxSelect.addEventListener('change', async () => {
+    const chosen = sandboxSelect.value || 'danger-full-access';
+    const nextOai = { ...(store.settings?.oai_settings || {}), codex_sandbox: chosen };
+    store.settings = { ...(store.settings || {}), sandbox: chosen, oai_settings: nextOai };
+    try {
+      await api.patchSettings({ sandbox: chosen, oai_settings: nextOai });
+      emitState('settings');
+    } catch (err) {
+      showToast(err.message || t('Failed to save engine config'), 'error');
+    }
+  });
+
+  const workDirPill = el('button', {
+    type: 'button',
+    className: 'vw-pill vw-pill-cyan vw-workdir-pill vw-mono',
+    dataset: { testid: 'chat-workdir-btn' },
+    title: t('Set working directory for local commands'),
+    textContent: `⌘ ${t('Local Dir')}`,
+    onClick: async () => {
+      const currentDir = resolveConnectionConfig().workDir || store.health?.cwd || '';
+      const next = await showPromptModal({
+        title: t('Working Directory'),
+        label: t('Local directory where characters execute commands (leave blank for server directory):'),
+        initialValue: currentDir,
+        placeholder: store.health?.cwd || '/path/to/project',
+        confirmText: t('Save'),
+      });
+      if (next === null) return;
+      const trimmed = String(next).trim();
+      const nextOai = { ...(store.settings?.oai_settings || {}), work_dir: trimmed };
+      store.settings = { ...(store.settings || {}), work_dir: trimmed, oai_settings: nextOai };
+      updateStageHeader();
+      try {
+        await api.patchSettings({ work_dir: trimmed, oai_settings: nextOai });
+        emitState('settings');
+        showToast(trimmed ? t('Working directory set: ${path}', { path: trimmed }) : t('Reset to server directory'), 'success');
+      } catch (err) {
+        showToast(err.message || t('Failed to save engine config'), 'error');
+      }
+    },
+  });
+
   const presetPill = el('button', {
     type: 'button',
     className: 'vw-pill vw-pill-violet',
@@ -279,7 +343,7 @@ export function createChatView() {
         headerFile,
       ),
     ),
-    el('div', { className: 'vw-chat-header-meta' }, presetPill, worldPill, inspectBtn, headerStopBtn),
+    el('div', { className: 'vw-chat-header-meta' }, sandboxSelect, workDirPill, presetPill, worldPill, inspectBtn, headerStopBtn),
   );
 
   const hydrateBanner = el('div', { className: 'vw-hydrate-banner' });
@@ -676,6 +740,12 @@ export function createChatView() {
     headerFile.textContent = store.activeChatFile || t('No active chat');
     headerMsgCount.textContent = t('${count} msgs', { count: store.messages.length });
 
+    const conn = resolveConnectionConfig();
+    sandboxSelect.value = conn.sandbox || 'danger-full-access';
+    const activeDir = conn.workDir || store.health?.cwd || '';
+    workDirPill.textContent = `⌘ ${formatDirLabel(activeDir)}`;
+    workDirPill.title = activeDir ? `${t('Working Directory')}: ${activeDir}` : t('Set working directory for local commands');
+
     presetPill.textContent = t('Preset: ${name}', { name: getActivePresetName() });
     const worlds = getGlobalActiveWorlds();
     worldPill.textContent = t('WI: ${count}', { count: worlds.length });
@@ -925,9 +995,19 @@ export function createChatView() {
       );
     }
 
+    const toolBlock = buildToolEventsBlock(msg.extra?.tool_events);
+    if (toolBlock) {
+      frag.appendChild(toolBlock);
+    }
+
+    const actionsBlock = buildActionCardsBlock(msg.extra?.actions);
+    if (actionsBlock) {
+      frag.appendChild(actionsBlock);
+    }
+
     if (displayBody) {
       frag.appendChild(renderMarkdown(displayBody));
-    } else if (isStreaming && !combinedReasoning) {
+    } else if (isStreaming && !combinedReasoning && !toolBlock && !actionsBlock) {
       const p = el('p');
       p.appendChild(el('span', { className: 'vw-field-hint', textContent: t('Generating...') }));
       frag.appendChild(p);
@@ -1280,6 +1360,8 @@ export function createChatView() {
     const msg = store.messages[assistantIdx];
     let accContent = '';
     let accReasoning = '';
+    let accToolEvents = [];
+    let accActions = [];
     let serverSaved = false;
     let pendingRaf = 0;
     let streamError = null;
@@ -1293,7 +1375,12 @@ export function createChatView() {
 
       const shouldFollow = isNearBottom();
       msg.mes = accContent;
-      msg.extra = { ...(msg.extra || {}), reasoning: accReasoning };
+      msg.extra = {
+        ...(msg.extra || {}),
+        reasoning: accReasoning,
+        tool_events: accToolEvents.length > 0 ? accToolEvents : undefined,
+        actions: accActions.length > 0 ? accActions : undefined,
+      };
       if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) {
         msg.swipes[msg.swipe_id] = accContent;
       }
@@ -1320,11 +1407,19 @@ export function createChatView() {
       model: conn.model,
       base_url: conn.baseUrl,
       sandbox: conn.sandbox,
+      work_dir: conn.workDir || undefined,
       reasoning_effort: conn.reasoningEffort || undefined,
       stream: true,
       user_name: getUserName(),
       persona: getUserPersona(),
       ephemeral: ephemeralServer,
+      ui_context: {
+        active_view: store.view,
+        active_character: store.activeCharacterAvatar || '',
+        active_chat_file: store.activeChatFile || '',
+        theme: document.documentElement.dataset.theme || 'light',
+        language: document.documentElement.lang || 'en',
+      },
     };
 
     try {
@@ -1340,13 +1435,26 @@ export function createChatView() {
             if (typeof data.content === 'string') accContent += data.content;
             if (typeof data.delta === 'string') accContent += data.delta;
             if (typeof data.reasoning === 'string') accReasoning += data.reasoning;
+            if (data.tool_event) accToolEvents.push(data.tool_event);
+            scheduleFlush();
+          } else if (type === 'action.started') {
+            accActions = upsertActionRecord(accActions, data, false);
+            scheduleFlush();
+          } else if (type === 'action.completed') {
+            accActions = upsertActionRecord(accActions, data, true);
             scheduleFlush();
           } else if (type === 'item.completed') {
-            if (typeof data.content === 'string' && data.content.length >= accContent.length) {
+            if (typeof data.content === 'string' && data.content.length > 0) {
               accContent = data.content;
             }
             if (typeof data.reasoning === 'string' && data.reasoning.length >= accReasoning.length) {
               accReasoning = data.reasoning;
+            }
+            if (Array.isArray(data.tool_events) && data.tool_events.length > 0) {
+              accToolEvents = data.tool_events;
+            }
+            if (Array.isArray(data.actions) && data.actions.length > 0) {
+              accActions = data.actions;
             }
             if (data.model) msg.extra.model = data.model;
             if (data.usage?.completion_tokens) msg.extra.token_count = data.usage.completion_tokens;
@@ -1385,7 +1493,12 @@ export function createChatView() {
       }
 
       msg.mes = accContent;
-      msg.extra = { ...(msg.extra || {}), reasoning: accReasoning };
+      msg.extra = {
+        ...(msg.extra || {}),
+        reasoning: accReasoning,
+        tool_events: accToolEvents.length > 0 ? accToolEvents : undefined,
+        actions: accActions.length > 0 ? accActions : undefined,
+      };
       if (Array.isArray(msg.swipes) && Number.isInteger(msg.swipe_id)) {
         msg.swipes[msg.swipe_id] = accContent;
       }

@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (tiền tố tùy chọn)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (khóa bí mật khôi phục dùng một lần)",
   "workspace-write (Allow workspace edits only)": "workspace-write (Chỉ cho phép sửa đổi không gian làm việc)",
-  "— Select from ${count} engine models —": "— Chọn từ ${count} mô hình trình chạy —"
+  "— Select from ${count} engine models —": "— Chọn từ ${count} mô hình trình chạy —",
+  "Error": "Lỗi",
+  "Inspect Payload": "Xem dữ liệu",
+  "Local Dir": "Thư mục cục bộ",
+  "Local command execution permission": "Quyền chạy lệnh cục bộ",
+  "Full Access": "Toàn quyền",
+  "Workspace Write": "Ghi thư mục làm việc",
+  "Read Only": "Chỉ đọc",
+  "Set working directory for local commands": "Đặt thư mục làm việc cho lệnh cục bộ",
+  "Working Directory": "Thư mục làm việc",
+  "Local directory where characters execute commands (leave blank for server directory):": "Thư mục cục bộ nơi nhân vật chạy lệnh (để trống dùng thư mục máy chủ):",
+  "Save": "Lưu",
+  "Working directory set: ${path}": "Đã đặt thư mục làm việc: ${path}",
+  "Reset to server directory": "Đã đặt lại về thư mục máy chủ",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "Thư mục mặc định cho lệnh cục bộ của nhân vật và agent (để trống dùng thư mục máy chủ).",
+  "Default (Full Access)": "Mặc định (Toàn quyền)",
+  "Local Command Permission": "Quyền lệnh cục bộ"
 }

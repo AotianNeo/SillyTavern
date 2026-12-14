@@ -380,6 +380,8 @@ func executeAgentTurn(
 		FrequencyPenalty: freqPen,
 		PresencePenalty:  presPen,
 		Stream:           true,
+		Sandbox:          opts.Sandbox,
+		WorkDir:          opts.WorkDir,
 	}, onDelta)
 	if err != nil {
 		return nil, err

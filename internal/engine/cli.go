@@ -147,6 +147,7 @@ func parseExecFlags(name string, args []string, stdin io.Reader, stderr io.Write
 		apiKey          string
 		transport       string
 		sandbox         string
+		workDir         string
 		reasoningEffort string
 		temperature     optionalFloat64Flag
 		maxTokens       int
@@ -169,7 +170,9 @@ func parseExecFlags(name string, args []string, stdin io.Reader, stderr io.Write
 	fs.StringVar(&baseURL, "base-url", "", "Override upstream API base URL (passed via child env)")
 	fs.StringVar(&apiKey, "api-key", "", "Override API key (passed via child env, never logged)")
 	fs.StringVar(&transport, "transport", "auto", "Execution transport (auto|cli|http)")
-	fs.StringVar(&sandbox, "sandbox", "", "CLI sandbox mode (read-only|workspace-write|danger-full-access)")
+	fs.StringVar(&sandbox, "sandbox", "", "CLI sandbox mode (danger-full-access|workspace-write|read-only)")
+	fs.StringVar(&workDir, "work-dir", "", "Working directory for local CLI command execution")
+	fs.StringVar(&workDir, "C", "", "Working directory for local CLI command execution (shorthand)")
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "CLI reasoning effort (none|minimal|low|medium|high|xhigh|max)")
 	fs.Var(&temperature, "temperature", "Sampling temperature override")
 	fs.IntVar(&maxTokens, "max-tokens", 0, "Maximum response tokens")
@@ -214,6 +217,7 @@ func parseExecFlags(name string, args []string, stdin io.Reader, stderr io.Write
 			APIKey:            apiKey,
 			Transport:         transport,
 			Sandbox:           sandbox,
+			WorkDir:           workDir,
 			ReasoningEffort:   reasoningEffort,
 			Temperature:       temperature.Ptr(),
 			MaxTokens:         maxTokens,

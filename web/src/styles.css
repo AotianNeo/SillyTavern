@@ -2934,3 +2934,83 @@ html[dir="rtl"] .vw-agent-action-card.is-error {
     border-right: 0;
   }
 }
+
+
+/* ============================================================
+   Inline Character / Room CLI Tool Cards & Compact Header Controls
+   ============================================================ */
+
+[hidden] {
+  display: none !important;
+}
+
+.vw-agent-action-left,
+.vw-agent-action-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vw-chat-sandbox-select {
+  width: auto;
+  min-width: 112px;
+  height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  border-radius: 999px;
+}
+
+.vw-workdir-pill {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vw-tool-list,
+.vw-inline-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.vw-tool-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.vw-tool-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--cyan);
+}
+
+.vw-tool-kind {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.vw-tool-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}

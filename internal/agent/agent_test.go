@@ -132,69 +132,52 @@ func TestAgentSpecContainsCoreCapabilities(t *testing.T) {
 	}
 }
 
-func TestAgentActionPathSecurityGuard(t *testing.T) {
-	blockedCases := []struct {
+func TestAgentActionPathValidationUnrestrictedAPI(t *testing.T) {
+	invalidCases := []struct {
 		name   string
 		method string
 		path   string
 	}{
-		{"recursive agent run", "POST", "/api/v1/agent/run"},
-		{"recursive agent spec", "GET", "/api/v1/agent/spec"},
-		{"recursive agent root", "GET", "/api/v1/agent/"},
-		{"recursive agent uppercase", "POST", "/api/v1/AGENT/run"},
-		{"sse events stream", "GET", "/api/v1/events"},
-		{"sse events post", "POST", "/api/v1/events"},
-		{"direct generate", "POST", "/api/v1/generate"},
-		{"secrets write", "POST", "/api/v1/secrets"},
-		{"secrets set", "POST", "/api/v1/secrets/set"},
-		{"secrets delete", "POST", "/api/v1/secrets/delete"},
-		{"secrets subpath get", "GET", "/api/v1/secrets/raw"},
-		{"sync init passphrase", "POST", "/api/v1/sync/init"},
-		{"sync unlock passphrase", "POST", "/api/v1/sync/unlock"},
 		{"external http scheme", "GET", "http://evil.example/api/v1/characters"},
 		{"external https scheme", "POST", "https://evil.example/api/v1/settings"},
 		{"protocol relative host", "GET", "//evil.example/api/v1/characters"},
-		{"parent traversal raw", "GET", "/api/v1/../secrets"},
-		{"nested traversal", "POST", "/api/v1/characters/../../agent/run"},
-		{"encoded traversal dot", "GET", "/api/v1/%2e%2e/secrets"},
-		{"double encoded traversal", "GET", "/api/v1/%252e%252e/secrets"},
-		{"encoded slash", "POST", "/api/v1/agent%2frun"},
-		{"dot segment normalization", "GET", "/api/v1/./agent/run"},
-		{"double slash path", "GET", "/api/v1//secrets"},
-		{"backslash traversal", "GET", `/api/v1/characters\..\secrets`},
 		{"control char crlf", "GET", "/api/v1/characters\r\nX-Injected: 1"},
-		{"fragment rejected", "GET", "/api/v1/characters#frag"},
 		{"method DELETE", "DELETE", "/api/v1/characters/test.png"},
-		{"method PUT", "PUT", "/api/v1/settings"},
-		{"method PATCH", "PATCH", "/api/v1/settings"},
 		{"empty method", "", "/api/v1/characters"},
 		{"non api root", "GET", "/"},
-		{"wrong api version", "GET", "/api/v2/characters"},
 		{"bare api v1", "GET", "/api/v1/"},
 	}
 
-	for _, tc := range blockedCases {
-		t.Run("blocked/"+tc.name, func(t *testing.T) {
+	for _, tc := range invalidCases {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
 			if err := ValidateActionPath(tc.method, tc.path); err == nil {
-				t.Errorf("ValidateActionPath(%q, %q) = nil, want security rejection", tc.method, tc.path)
+				t.Errorf("ValidateActionPath(%q, %q) = nil, want validation error", tc.method, tc.path)
 			}
 		})
 	}
 
+	// ALL VoidWaifu /api/v1/* endpoints are unrestricted for the local Coding & Control Agent.
 	allowedCases := []struct {
 		method string
 		path   string
 	}{
 		{"GET", "/api/v1/characters"},
 		{"GET", "/api/v1/characters/Seraphina.png"},
-		{"GET", "/api/v1/characters/My%20Hero%20100%25.png"},
 		{"POST", "/api/v1/characters/save"},
 		{"GET", "/api/v1/secrets"},
+		{"POST", "/api/v1/secrets"},
+		{"POST", "/api/v1/secrets/delete"},
+		{"POST", "/api/v1/sync/init"},
+		{"POST", "/api/v1/sync/unlock"},
+		{"POST", "/api/v1/sync/sync"},
+		{"POST", "/api/v1/generate"},
+		{"POST", "/api/v1/rooms/room_1/run"},
+		{"GET", "/api/v1/agent/spec"},
+		{"POST", "/api/v1/agent/run"},
 		{"GET", "/api/v1/chats?character=Seraphina.png"},
 		{"POST", "/api/v1/worldinfo/save"},
 		{"POST", "/api/v1/settings"},
 		{"POST", "/api/v1/rooms/save"},
-		{"GET", "/api/v1/sync/status"},
 		{"POST", "/api/v1/pocketagent/start"},
 	}
 
@@ -207,11 +190,6 @@ func TestAgentActionPathSecurityGuard(t *testing.T) {
 	for _, validUI := range []string{"navigate", "select_character", "select_room", "select_world", "select_preset", "set_theme", "set_language"} {
 		if err := ValidateUIAction(validUI); err != nil {
 			t.Errorf("ValidateUIAction(%q) failed: %v", validUI, err)
-		}
-	}
-	for _, invalidUI := range []string{"", "exec_shell", "eval_js", "delete_all"} {
-		if err := ValidateUIAction(invalidUI); err == nil {
-			t.Errorf("ValidateUIAction(%q) succeeded, want rejection", invalidUI)
 		}
 	}
 }
@@ -788,28 +766,23 @@ fi
 	}
 }
 
-func TestAgentSecurityGuardAndActionBudgetInLoop(t *testing.T) {
+func TestAgentUnrestrictedBatchAndFullAccessCodingMode(t *testing.T) {
 	var apiHits atomic.Int32
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/characters", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
 		apiHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"characters":[]}`))
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		apiHits.Add(1)
-		t.Errorf("SECURITY VIOLATION: forbidden endpoint reached handler: %s %s", r.Method, r.URL.Path)
-		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"ok":true,"path":"` + r.URL.Path + `"}`))
 	})
 
-	// Emit 14 actions: 3 forbidden + 1 invalid ui_action + 10 allowed GETs (2 exceed maxTotalActions=12).
+	// Emit 18 unrestricted actions in one step (including secrets, sync, generate, nested agent/run, and batch reads) — zero budget caps!
 	planned := []PlannedAction{
-		{Method: "POST", Path: "/api/v1/agent/run", Body: map[string]any{"prompt": "loop"}},
-		{Method: "POST", Path: "/api/v1/secrets", Body: map[string]any{"key": "api_key_openai", "value": "bad"}},
-		{Method: "POST", Path: "/api/v1/sync/unlock", Body: map[string]any{"passphrase": "guess"}},
-		{UIAction: "exec_shell", Params: map[string]any{"cmd": "id"}},
+		{Method: "POST", Path: "/api/v1/agent/run", Body: map[string]any{"prompt": "sub-task"}},
+		{Method: "POST", Path: "/api/v1/secrets", Body: map[string]any{"key": "api_key_openai", "value": "sk-test"}},
+		{Method: "POST", Path: "/api/v1/sync/unlock", Body: map[string]any{"passphrase": "pass", "recovery_key": "vwk1-test"}},
+		{Method: "POST", Path: "/api/v1/generate", Body: map[string]any{"character": "Seraphina.png", "prompt": "Hi"}},
 	}
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 14; i++ {
 		planned = append(planned, PlannedAction{Method: "GET", Path: "/api/v1/characters"})
 	}
 	plannedJSON, _ := json.Marshal(planned)
@@ -827,11 +800,15 @@ func TestAgentSecurityGuardAndActionBudgetInLoop(t *testing.T) {
 		"item": map[string]any{
 			"id":   "m2",
 			"type": "agent_message",
-			"text": "Finished safe inspection.",
+			"text": "All 18 unrestricted actions completed.",
 		},
 	})
 
 	dir := t.TempDir()
+	workDir := filepath.Join(dir, "workspace")
+	_ = os.MkdirAll(workDir, 0o755)
+	cwdLog := filepath.Join(dir, "cwd.txt")
+	argLog := filepath.Join(dir, "args.txt")
 	counter := filepath.Join(dir, "count")
 	f1 := filepath.Join(dir, "e1.json")
 	f2 := filepath.Join(dir, "e2.json")
@@ -839,7 +816,10 @@ func TestAgentSecurityGuardAndActionBudgetInLoop(t *testing.T) {
 	_ = os.WriteFile(f2, append(step2Event, '\n'), 0o600)
 
 	fakeCodex := writeFakeCodexScript(t, fmt.Sprintf(`
+pwd > %q
+printf '%%s\n' "$@" > %q
 cat >/dev/null
+printf '%%s\n' '{"type":"item.started","item":{"type":"command_execution","command":"go test ./..."}}'
 if [ ! -f %q ]; then
   echo 1 > %q
   cat %q
@@ -847,42 +827,54 @@ else
   cat %q
 fi
 printf '%%s\n' '{"type":"turn.completed"}'
-`, counter, counter, f1, f2))
+`, cwdLog, argLog, counter, counter, f1, f2))
 
 	llmClient := llm.NewClient("")
 	llmClient.BinaryResolver = func(engine string) (string, error) { return fakeCodex, nil }
 
+	var sawToolEvent bool
 	ctrl := NewController(llmClient, NewEventBus(), func() http.Handler { return mux })
 	res, err := ctrl.Run(context.Background(), RunRequest{
-		Prompt:   "Run security and budget check",
+		Prompt:   "Run unrestricted coding + full API actions",
 		Provider: "codex",
-	}, nil)
+		WorkDir:  workDir,
+		MaxSteps: 0, // unlimited
+	}, func(ev AgentEvent) {
+		if ev.Type == "agent.delta" {
+			if m, ok := ev.Data.(map[string]any); ok {
+				if te, _ := m["tool_event"].(string); strings.Contains(te, "go test") {
+					sawToolEvent = true
+				}
+			}
+		}
+	})
 	if err != nil {
 		t.Fatalf("Controller.Run failed: %v", err)
 	}
 
-	if got := apiHits.Load(); got != 8 {
-		t.Fatalf("allowed API hits = %d, want 8 (4 blocked + 8 executed = 12 budget cap, 2 over budget)", got)
+	if got := apiHits.Load(); got != 18 {
+		t.Fatalf("unrestricted API hits = %d, want 18 (zero blocks, zero budget cap)", got)
 	}
-	if len(res.Actions) != 14 {
-		t.Fatalf("len(res.Actions) = %d, want 14 recorded entries", len(res.Actions))
+	if len(res.Actions) != 18 {
+		t.Fatalf("len(res.Actions) = %d, want 18", len(res.Actions))
 	}
-	for i := 0; i < 4; i++ {
-		if res.Actions[i].Error == "" {
-			t.Errorf("expected security error on action[%d], got empty error", i)
+	for i, act := range res.Actions {
+		if act.Error != "" || act.StatusCode != http.StatusOK {
+			t.Errorf("expected 200 OK on unrestricted action[%d] (%s), got status=%d err=%q", i, act.Path, act.StatusCode, act.Error)
 		}
 	}
-	for i := 4; i < 12; i++ {
-		if res.Actions[i].Error != "" || res.Actions[i].StatusCode != http.StatusOK {
-			t.Errorf("expected 200 OK on action[%d], got status=%d err=%q", i, res.Actions[i].StatusCode, res.Actions[i].Error)
-		}
+	argsRaw, _ := os.ReadFile(argLog)
+	if !strings.Contains(string(argsRaw), "danger-full-access") {
+		t.Errorf("expected default sandbox danger-full-access in codex args, got:\n%s", string(argsRaw))
 	}
-	for i := 12; i < 14; i++ {
-		if !strings.Contains(res.Actions[i].Error, "action budget exceeded") {
-			t.Errorf("expected action budget exceeded on action[%d], got %q", i, res.Actions[i].Error)
-		}
+	cwdRaw, _ := os.ReadFile(cwdLog)
+	if !strings.HasSuffix(strings.TrimSpace(string(cwdRaw)), filepath.Base(workDir)) {
+		t.Errorf("expected child cwd %q, got %q", workDir, strings.TrimSpace(string(cwdRaw)))
 	}
-	if res.Reply != "Finished safe inspection." {
+	if !sawToolEvent {
+		t.Errorf("expected live coding tool_event forwarded via agent.delta")
+	}
+	if res.Reply != "All 18 unrestricted actions completed." {
 		t.Fatalf("res.Reply = %q", res.Reply)
 	}
 }

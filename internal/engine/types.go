@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"net/http"
+
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/compat"
 	"voidwaifu/internal/config"
 	"voidwaifu/internal/llm"
@@ -57,6 +60,7 @@ type ExecOptions struct {
 	Stream            *bool             `json:"stream,omitempty"`
 	Transport         string            `json:"transport,omitempty"`
 	Sandbox           string            `json:"sandbox,omitempty"`
+	WorkDir           string            `json:"work_dir,omitempty"`
 	ReasoningEffort   string            `json:"reasoning_effort,omitempty"`
 	UserName          string            `json:"user_name,omitempty"`
 	Persona           string            `json:"persona,omitempty"`
@@ -66,6 +70,8 @@ type ExecOptions struct {
 	Ephemeral         bool              `json:"ephemeral,omitempty"`
 	OutputLastMessage string            `json:"output_last_message,omitempty"`
 	ExtraHeaders      map[string]string `json:"extra_headers,omitempty"`
+	UIContext         *agent.UIContext  `json:"ui_context,omitempty"`
+	MaxActionSteps    int               `json:"max_action_steps,omitempty"` // <= 0 means unlimited
 }
 
 // Event is a Codex-CLI-style structured lifecycle event emitted during turn execution.
@@ -86,9 +92,11 @@ type ExecResult struct {
 	Provider        string             `json:"provider"`
 	Model           string             `json:"model"`
 	RoutedVia       string             `json:"routed_via,omitempty"`
-	Content         string             `json:"content"`
-	Reasoning       string             `json:"reasoning,omitempty"`
-	FinishReason    string             `json:"finish_reason,omitempty"`
+	Content         string               `json:"content"`
+	Reasoning       string               `json:"reasoning,omitempty"`
+	ToolEvents      []string             `json:"tool_events,omitempty"`
+	Actions         []agent.ActionRecord `json:"actions,omitempty"`
+	FinishReason    string               `json:"finish_reason,omitempty"`
 	Usage           llm.Usage          `json:"usage"`
 	DurationMs      int64              `json:"duration_ms"`
 	Saved           bool               `json:"saved"`
@@ -98,9 +106,11 @@ type ExecResult struct {
 
 // Engine orchestrates prompt compilation, streaming LLM generation, chat persistence, and JSON-RPC execution.
 type Engine struct {
-	Config *config.Config
-	Store  *compat.Store
-	LLM    *llm.Client
+	Config     *config.Config
+	Store      *compat.Store
+	LLM        *llm.Client
+	EventBus   *agent.EventBus
+	APIHandler func() http.Handler
 }
 
 // NewEngine creates a VoidWaifu execution engine backed by the given config, compat store, and LLM client.

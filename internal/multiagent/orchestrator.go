@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"voidwaifu/internal/agent"
 	"voidwaifu/internal/compat"
 	"voidwaifu/internal/engine"
 	"voidwaifu/internal/llm"
@@ -78,6 +79,8 @@ type storedRoomFile struct {
 	ChatID         string             `json:"chat_id"`
 	MaxAutoRounds  int                `json:"max_auto_rounds,omitempty"`
 	AllowSelfReply bool               `json:"allow_self_reply,omitempty"`
+	WorkDir        string             `json:"work_dir,omitempty"`
+	Sandbox        string             `json:"sandbox,omitempty"`
 	CreatedAt      string             `json:"created_at,omitempty"`
 	UpdatedAt      string             `json:"updated_at,omitempty"`
 
@@ -371,6 +374,8 @@ func (o *Orchestrator) SaveRoom(room *Room) (*Room, error) {
 		ChatID:             copied.ChatID,
 		MaxAutoRounds:      copied.MaxAutoRounds,
 		AllowSelfReply:     copied.AllowSelfReply,
+		WorkDir:            strings.TrimSpace(copied.WorkDir),
+		Sandbox:            strings.TrimSpace(copied.Sandbox),
 		CreatedAt:          copied.CreatedAt,
 		UpdatedAt:          copied.UpdatedAt,
 		Chats:              chats,
@@ -744,6 +749,46 @@ func (o *Orchestrator) Run(ctx context.Context, opts RunOptions, onEvent func(Ro
 
 		prepared := compileAgentTurnPrompt(o.engine, room, *speaker, history, userName, mode)
 
+		// Resolve effective sandbox (default "danger-full-access") and working directory.
+		effectiveSandbox := firstNonEmpty(opts.Sandbox, room.Sandbox)
+		effectiveWorkDir := firstNonEmpty(opts.WorkDir, room.WorkDir)
+		if o.engine != nil && o.engine.Store != nil && o.engine.Store.Presets != nil {
+			if settings, sErr := o.engine.Store.Presets.GetSettings(); sErr == nil && settings != nil {
+				if effectiveSandbox == "" {
+					if v, ok := settings["sandbox"].(string); ok {
+						effectiveSandbox = strings.TrimSpace(v)
+					}
+				}
+				if effectiveSandbox == "" {
+					if oai, ok := settings["oai_settings"].(map[string]any); ok {
+						if v, ok := oai["codex_sandbox"].(string); ok {
+							effectiveSandbox = strings.TrimSpace(v)
+						}
+					}
+				}
+				if effectiveWorkDir == "" {
+					if v, ok := settings["work_dir"].(string); ok {
+						effectiveWorkDir = strings.TrimSpace(v)
+					}
+				}
+				if effectiveWorkDir == "" {
+					if oai, ok := settings["oai_settings"].(map[string]any); ok {
+						if v, ok := oai["work_dir"].(string); ok {
+							effectiveWorkDir = strings.TrimSpace(v)
+						}
+					}
+				}
+			}
+		}
+		if effectiveSandbox == "" {
+			effectiveSandbox = "danger-full-access"
+		}
+		if effectiveWorkDir == "" {
+			if wd, wdErr := os.Getwd(); wdErr == nil {
+				effectiveWorkDir = wd
+			}
+		}
+
 		if opts.DryRun {
 			drySummary := AgentTurnSummary{
 				Round:      round,
@@ -772,46 +817,203 @@ func (o *Orchestrator) Run(ctx context.Context, opts RunOptions, onEvent func(Ro
 			break
 		}
 
-		turnRes, err := executeAgentTurn(ctx, o.engine, *speaker, prepared, opts, func(delta llm.StreamDelta) {
-			if delta.Content == "" && delta.Reasoning == "" && delta.ToolEvent == "" && delta.FinishReason == "" && delta.Usage == nil {
-				return
+		enableAPIControl := !strings.EqualFold(effectiveSandbox, "read-only") && o.engine != nil && o.engine.APIHandler != nil
+		turnPrepared := *prepared
+		turnBuilt := *prepared.Built
+		turnBuilt.Messages = append([]llm.Message(nil), prepared.Built.Messages...)
+		if enableAPIControl {
+			var uiCtx agent.UIContext
+			if opts.UIContext != nil {
+				uiCtx = *opts.UIContext
 			}
-			payload := map[string]any{
-				"content":       delta.Content,
-				"reasoning":     delta.Reasoning,
-				"finish_reason": delta.FinishReason,
+			if capPrompt := agent.BuildCharacterCapabilityPrompt(effectiveWorkDir, effectiveSandbox, uiCtx); capPrompt != "" {
+				turnBuilt.Messages = append([]llm.Message{{Role: "system", Content: capPrompt}}, turnBuilt.Messages...)
 			}
-			if delta.ToolEvent != "" {
-				payload["tool_event"] = delta.ToolEvent
-			}
-			if delta.Usage != nil {
-				payload["usage"] = *delta.Usage
-			}
-			emit(RoomEvent{
-				Type:      EventAgentDelta,
-				RoomID:    room.ID,
-				Round:     round,
-				AgentID:   speaker.ID,
-				AgentName: speaker.Name,
-				Driver:    string(driver),
-				Data:      payload,
-			})
-		})
-		if err != nil {
-			emitErr(round, speaker, err)
-			return nil, err
 		}
+		turnPrepared.Built = &turnBuilt
+
+		turnOpts := opts
+		turnOpts.Sandbox = effectiveSandbox
+		turnOpts.WorkDir = effectiveWorkDir
+
+		maxSteps := opts.MaxActionSteps // <= 0 means unlimited
+		turnStart := time.Now()
+		var (
+			finalContent   string
+			reasoningParts []string
+			toolEvents     []string
+			executedActs   []agent.ActionRecord
+			totalUsage     llm.Usage
+			resolvedModel  = firstNonEmpty(opts.ModelOverride, speaker.Model)
+			routedVia      = string(driver)
+		)
+
+		for step := 1; maxSteps <= 0 || step <= maxSteps; step++ {
+			if err := ctx.Err(); err != nil {
+				emitErr(round, speaker, err)
+				return nil, err
+			}
+
+			var tagFilter agent.ActionTagFilter
+			stepRes, err := executeAgentTurn(ctx, o.engine, *speaker, &turnPrepared, turnOpts, func(delta llm.StreamDelta) {
+				if delta.ToolEvent != "" {
+					toolEvents = append(toolEvents, delta.ToolEvent)
+				}
+				visible := delta.Content
+				if enableAPIControl && visible != "" {
+					visible = tagFilter.Feed(visible)
+				}
+				if visible == "" && delta.Reasoning == "" && delta.ToolEvent == "" && delta.FinishReason == "" && delta.Usage == nil {
+					return
+				}
+				payload := map[string]any{
+					"content":       visible,
+					"reasoning":     delta.Reasoning,
+					"finish_reason": delta.FinishReason,
+				}
+				if delta.ToolEvent != "" {
+					payload["tool_event"] = delta.ToolEvent
+				}
+				if delta.Usage != nil {
+					payload["usage"] = *delta.Usage
+				}
+				emit(RoomEvent{
+					Type:      EventAgentDelta,
+					RoomID:    room.ID,
+					Round:     round,
+					AgentID:   speaker.ID,
+					AgentName: speaker.Name,
+					Driver:    string(driver),
+					Data:      payload,
+				})
+			})
+			if enableAPIControl {
+				if rem := tagFilter.Flush(); rem != "" {
+					emit(RoomEvent{
+						Type:      EventAgentDelta,
+						RoomID:    room.ID,
+						Round:     round,
+						AgentID:   speaker.ID,
+						AgentName: speaker.Name,
+						Driver:    string(driver),
+						Data: map[string]any{
+							"content":   rem,
+							"reasoning": "",
+						},
+					})
+				}
+			}
+			if err != nil {
+				emitErr(round, speaker, err)
+				return nil, err
+			}
+
+			if stepRes.Model != "" {
+				resolvedModel = stepRes.Model
+			}
+			if stepRes.RoutedVia != "" {
+				routedVia = stepRes.RoutedVia
+			}
+			totalUsage.PromptTokens += stepRes.Usage.PromptTokens
+			totalUsage.CompletionTokens += stepRes.Usage.CompletionTokens
+			totalUsage.TotalTokens += stepRes.Usage.TotalTokens
+			if rText := strings.TrimSpace(stepRes.Reasoning); rText != "" {
+				reasoningParts = append(reasoningParts, rText)
+			}
+
+			if !enableAPIControl {
+				finalContent = stepRes.Content
+				break
+			}
+
+			planned, cleanedReply, parseErr := agent.ParseActions(stepRes.Content)
+			turnBuilt.Messages = append(turnBuilt.Messages, llm.Message{
+				Role:    "assistant",
+				Content: stepRes.Content,
+			})
+
+			if parseErr != nil {
+				if maxSteps <= 0 || step < maxSteps {
+					turnBuilt.Messages = append(turnBuilt.Messages, llm.Message{
+						Role: "user",
+						Content: fmt.Sprintf(
+							"[VoidWaifu Action Parse Error - Step %d]\nFailed to parse <vw_actions> JSON: %s\nPlease respond with a valid JSON array inside <vw_actions>...</vw_actions> or give your final response without <vw_actions>.",
+							step, parseErr.Error(),
+						),
+					})
+					continue
+				}
+				finalContent = cleanedReply
+				break
+			}
+
+			if len(planned) == 0 {
+				finalContent = cleanedReply
+				break
+			}
+			if cleanedReply != "" {
+				finalContent = cleanedReply
+			}
+
+			stepObs := make([]agent.ActionObservation, 0, len(planned))
+			for _, act := range planned {
+				rec, obs := agent.ExecuteAction(ctx, o.engine.APIHandler, o.engine.EventBus, step, act, func(evType string, st int, data any) {
+					mapped := ""
+					switch evType {
+					case "agent.action.started":
+						mapped = EventAgentActionStarted
+					case "agent.action.completed":
+						mapped = EventAgentActionCompleted
+					case "agent.ui_refresh":
+						mapped = EventAgentUIRefresh
+					}
+					if mapped == "" {
+						return
+					}
+					emit(RoomEvent{
+						Type:      mapped,
+						RoomID:    room.ID,
+						Round:     round,
+						AgentID:   speaker.ID,
+						AgentName: speaker.Name,
+						Driver:    string(driver),
+						Data:      data,
+					})
+				})
+				executedActs = append(executedActs, rec)
+				stepObs = append(stepObs, obs)
+			}
+
+			if maxSteps <= 0 || step < maxSteps {
+				obsJSON, _ := json.Marshal(stepObs)
+				turnBuilt.Messages = append(turnBuilt.Messages, llm.Message{
+					Role: "user",
+					Content: fmt.Sprintf(
+						"[VoidWaifu Action Execution Results - Step %d]\n%s\n\nInspect the results above. If additional VoidWaifu API calls or UI actions are needed, emit another <vw_actions> block. Otherwise, reply naturally in the room WITHOUT a <vw_actions> block.",
+						step, string(obsJSON),
+					),
+				})
+			}
+		}
+
+		if strings.TrimSpace(finalContent) == "" && len(executedActs) > 0 {
+			finalContent = agent.SynthesizeFallbackReply(executedActs)
+		}
+		combinedReasoning := strings.Join(reasoningParts, "\n\n")
+		turnDurMs := time.Since(turnStart).Milliseconds()
 
 		summary := AgentTurnSummary{
 			Round:      round,
 			AgentID:    speaker.ID,
 			AgentName:  speaker.Name,
 			Driver:     driver,
-			Model:      turnRes.Model,
-			Content:    turnRes.Content,
-			Reasoning:  turnRes.Reasoning,
-			DurationMs: turnRes.DurationMs,
-			Usage:      turnRes.Usage,
+			Model:      resolvedModel,
+			Content:    finalContent,
+			Reasoning:  combinedReasoning,
+			ToolEvents: toolEvents,
+			Actions:    executedActs,
+			DurationMs: turnDurMs,
+			Usage:      totalUsage,
 		}
 		turns = append(turns, summary)
 
@@ -828,13 +1030,23 @@ func (o *Orchestrator) Run(ctx context.Context, opts RunOptions, onEvent func(Ro
 		extra := map[string]any{
 			"agent_id":  speaker.ID,
 			"driver":    string(driver),
-			"model":     turnRes.Model,
-			"reasoning": turnRes.Reasoning,
+			"model":     resolvedModel,
+			"reasoning": combinedReasoning,
 			"room_id":   room.ID,
 			"round":     round,
+			"sandbox":   effectiveSandbox,
 		}
-		if turnRes.RoutedVia != "" {
-			extra["routed_via"] = turnRes.RoutedVia
+		if effectiveWorkDir != "" {
+			extra["work_dir"] = effectiveWorkDir
+		}
+		if routedVia != "" {
+			extra["routed_via"] = routedVia
+		}
+		if len(toolEvents) > 0 {
+			extra["tool_events"] = toolEvents
+		}
+		if len(executedActs) > 0 {
+			extra["actions"] = executedActs
 		}
 		if speaker.Character != "" {
 			extra["character_avatar"] = speaker.Character
@@ -845,7 +1057,7 @@ func (o *Orchestrator) Run(ctx context.Context, opts RunOptions, onEvent func(Ro
 			IsUser:   false,
 			IsSystem: false,
 			SendDate: time.Now().UTC().Format(time.RFC3339),
-			Mes:      turnRes.Content,
+			Mes:      finalContent,
 			Extra:    extra,
 		}
 		history = append(history, agentMsg)
@@ -972,6 +1184,8 @@ func (o *Orchestrator) readRoomFile(fullPath, fallbackID string) (*Room, *stored
 		ChatID:         chatID,
 		MaxAutoRounds:  maxAuto,
 		AllowSelfReply: allowSelf,
+		WorkDir:        strings.TrimSpace(stored.WorkDir),
+		Sandbox:        strings.TrimSpace(stored.Sandbox),
 		CreatedAt:      createdAt,
 		UpdatedAt:      updatedAt,
 	}

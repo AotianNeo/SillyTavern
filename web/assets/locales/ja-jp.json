@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault（任意のプレフィックス）",
   "vwk1-... (one-time recovery secret key)": "vwk1-...（ワンタイム復旧シークレットキー）",
   "workspace-write (Allow workspace edits only)": "workspace-write（ワークスペース内の編集のみ許可）",
-  "— Select from ${count} engine models —": "— ${count}件のエンジンモデルから選択 —"
+  "— Select from ${count} engine models —": "— ${count}件のエンジンモデルから選択 —",
+  "Error": "エラー",
+  "Inspect Payload": "ペイロードを表示",
+  "Local Dir": "ローカルディレクトリ",
+  "Local command execution permission": "ローカルコマンド実行権限",
+  "Full Access": "フルアクセス",
+  "Workspace Write": "ワークスペース書き込み",
+  "Read Only": "読み取り専用",
+  "Set working directory for local commands": "ローカルコマンドの作業ディレクトリを設定",
+  "Working Directory": "作業ディレクトリ",
+  "Local directory where characters execute commands (leave blank for server directory):": "キャラクターがローカルコマンドを実行するディレクトリ（空欄でサーバーディレクトリ）：",
+  "Save": "保存",
+  "Working directory set: ${path}": "作業ディレクトリを設定しました：${path}",
+  "Reset to server directory": "サーバーディレクトリにリセットしました",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "キャラクターとエージェントがローカルコマンドを実行するデフォルトディレクトリ（空欄でサーバーディレクトリ）。",
+  "Default (Full Access)": "デフォルト（フルアクセス）",
+  "Local Command Permission": "ローカルコマンド権限"
 }

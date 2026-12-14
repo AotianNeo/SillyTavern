@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (optioneel voorvoegsel)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (eenmalige geheime herstelsleutel)",
   "workspace-write (Allow workspace edits only)": "workspace-write (Alleen bewerkingen in werkruimte toestaan)",
-  "— Select from ${count} engine models —": "— Kies uit ${count} enginemodellen —"
+  "— Select from ${count} engine models —": "— Kies uit ${count} enginemodellen —",
+  "Error": "Fout",
+  "Inspect Payload": "Payload inspecteren",
+  "Local Dir": "Lokale map",
+  "Local command execution permission": "Machtiging voor lokale opdrachten",
+  "Full Access": "Volledige toegang",
+  "Workspace Write": "Werkruimte schrijven",
+  "Read Only": "Alleen-lezen",
+  "Set working directory for local commands": "Werkmap voor lokale opdrachten instellen",
+  "Working Directory": "Werkmap",
+  "Local directory where characters execute commands (leave blank for server directory):": "Lokale map waarin personages opdrachten uitvoeren (leeg voor servermap):",
+  "Save": "Opslaan",
+  "Working directory set: ${path}": "Werkmap ingesteld: ${path}",
+  "Reset to server directory": "Hersteld naar servermap",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "Standaardmap voor lokale opdrachten van personages en agents (leeg voor servermap).",
+  "Default (Full Access)": "Standaard (Volledige toegang)",
+  "Local Command Permission": "Machtiging lokale opdrachten"
 }

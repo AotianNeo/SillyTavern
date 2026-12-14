@@ -763,5 +763,21 @@
   "voidwaifu/vault (optional prefix)": "voidwaifu/vault (คำนำหน้าไม่บังคับ)",
   "vwk1-... (one-time recovery secret key)": "vwk1-... (คีย์ลับกู้คืนแบบใช้ครั้งเดียว)",
   "workspace-write (Allow workspace edits only)": "workspace-write (อนุญาตเฉพาะการแก้ไขพื้นที่ทำงาน)",
-  "— Select from ${count} engine models —": "— เลือกจาก ${count} โมเดลเอนจิน —"
+  "— Select from ${count} engine models —": "— เลือกจาก ${count} โมเดลเอนจิน —",
+  "Error": "ข้อผิดพลาด",
+  "Inspect Payload": "ดูข้อมูลคำขอ",
+  "Local Dir": "โฟลเดอร์เครื่อง",
+  "Local command execution permission": "สิทธิ์รันคำสั่งบนเครื่อง",
+  "Full Access": "สิทธิ์เต็ม",
+  "Workspace Write": "เขียนในเวิร์กสเปซ",
+  "Read Only": "อ่านอย่างเดียว",
+  "Set working directory for local commands": "ตั้งค่าโฟลเดอร์ทำงานสำหรับคำสั่งบนเครื่อง",
+  "Working Directory": "โฟลเดอร์ทำงาน",
+  "Local directory where characters execute commands (leave blank for server directory):": "โฟลเดอร์ที่ตัวละครจะใช้รันคำสั่งบนเครื่อง (เว้นว่างเพื่อใช้โฟลเดอร์เซิร์ฟเวอร์):",
+  "Save": "บันทึก",
+  "Working directory set: ${path}": "ตั้งค่าโฟลเดอร์ทำงานแล้ว: ${path}",
+  "Reset to server directory": "รีเซ็ตเป็นโฟลเดอร์เซิร์ฟเวอร์แล้ว",
+  "Default directory for local commands executed by characters and agents (leave blank for server directory).": "โฟลเดอร์เริ่มต้นสำหรับคำสั่งบนเครื่องของตัวละครและเอเจนต์ (เว้นว่างเพื่อใช้โฟลเดอร์เซิร์ฟเวอร์)",
+  "Default (Full Access)": "ค่าเริ่มต้น (สิทธิ์เต็ม)",
+  "Local Command Permission": "สิทธิ์คำสั่งบนเครื่อง"
 }
