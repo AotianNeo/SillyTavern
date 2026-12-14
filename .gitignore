@@ -59,3 +59,8 @@ public/scripts/extensions/third-party
 yarn.lock
 *.code-workspace
 test-results/
+/voidwaifu
+/voidwaifu.exe
+/.voidwaifu-build.sha256
+.voidwaifu-sync.json
+.voidwaifu-sync-state.json

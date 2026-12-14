@@ -1,10 +1,10 @@
 {
-    "name": "SillyTavern",
-    "short_name": "SillyTavern",
+    "name": "VoidWaifu",
+    "short_name": "VoidWaifu",
     "start_url": "/",
     "display": "standalone",
-    "theme_color": "#202124",
-    "background_color": "#202124",
+    "theme_color": "#09090B",
+    "background_color": "#09090B",
     "icons": [
         {
             "src": "img/apple-icon-57x57.png",

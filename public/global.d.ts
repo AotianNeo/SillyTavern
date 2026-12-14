@@ -174,6 +174,7 @@ declare global {
     var quickReplyApi: QuickReplyApi;
 
     var SillyTavern: {
+    var VoidWaifu: typeof SillyTavern;
         getContext(): typeof getContext;
         llm: any;
         libs: typeof libs;

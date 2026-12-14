@@ -109,17 +109,25 @@
             "whatwg-url": "^14.0.0"
         }
     },
-    "name": "sillytavern",
+    "name": "voidwaifu",
+    "description": "VoidWaifu — Pure-Go Multi-Agent Master Engine, Codex/Claude CLI Execution Runtime, Zero-Knowledge Encrypted Cloud Sync & Vendored PocketAgent Drop-In Replacement",
     "type": "module",
     "license": "AGPL-3.0",
     "repository": {
         "type": "git",
-        "url": "https://github.com/SillyTavern/SillyTavern.git"
+        "url": "https://github.com/AotianNeo/SillyTavern.git"
     },
-    "version": "1.19.1",
+    "version": "2.0.0",
     "scripts": {
+        "build:web": "node scripts/build-web.mjs",
+        "build:go": "CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w\" -o voidwaifu ./cmd/voidwaifu",
+        "build:all": "npm run build:web && npm run build:go",
+        "test:go": "CGO_ENABLED=0 go test -race ./...",
+        "pa:build": "npm --prefix vendored/pocketagent run build",
+        "pa:test": "npm --prefix vendored/pocketagent test",
         "init": "node src/server-init.js",
-        "start": "node server.js",
+        "start": "./start.sh",
+        "start:legacy": "node server.js",
         "debug": "node --inspect server.js",
         "start:global": "node server.js --global",
         "start:electron": "cd ./src/electron && npm run start",
@@ -132,6 +140,7 @@
         "plugins:install": "node plugins install"
     },
     "bin": {
+        "voidwaifu": "./start.sh",
         "sillytavern": "./src/server-global.js"
     },
     "rules": {

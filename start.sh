@@ -1,59 +1,70 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-# Make sure pwd is the directory of the script
+# Ensure working directory is the repository root
 cd "$(dirname "$0")"
 
-if ! command -v npm &> /dev/null
-then
-    echo -e "\033[0;31mnpm could not be found in PATH. If the startup fails, please install Node.js from https://nodejs.org/\033[0m"
-fi
+BINARY="./voidwaifu"
+STAMP_FILE=".voidwaifu-build.sha256"
+FORCE_BUILD="${VOIDWAIFU_FORCE_BUILD:-0}"
 
-export NODE_ENV=production
-
-# Enable Node.js built-in V8 bytecode compile cache (Node 22.8+, safely ignored on older versions)
-# to significantly speed up repeated startups on Android/Termux and low-power devices.
-if [ -z "${NODE_COMPILE_CACHE:-}" ] && [ -d "$PWD/data" ] && [ -w "$PWD/data" ]; then
-    export NODE_COMPILE_CACHE="$PWD/data/_node_compile_cache"
-fi
-
-# Skip redundant `npm install` when node_modules already matches package.json + package-lock.json.
-# Pass --force-install or set ST_FORCE_NPM_INSTALL=1 to force running npm install.
-FORCE_INSTALL="${ST_FORCE_NPM_INSTALL:-0}"
-SERVER_ARGS=()
+PASS_ARGS=()
 for arg in "$@"; do
-    if [ "$arg" = "--force-install" ]; then
-        FORCE_INSTALL=1
+    if [ "$arg" = "--rebuild" ] || [ "$arg" = "--force-build" ]; then
+        FORCE_BUILD=1
     else
-        SERVER_ARGS+=("$arg")
+        PASS_ARGS+=("$arg")
     fi
 done
 
-NPM_STAMP_FILE="node_modules/.st-npm-install.sha256"
-compute_deps_hash() {
-    if command -v sha256sum &> /dev/null; then
-        cat package.json package-lock.json 2>/dev/null | sha256sum | awk '{print $1}'
-    elif command -v shasum &> /dev/null; then
-        cat package.json package-lock.json 2>/dev/null | shasum -a 256 | awk '{print $1}'
+compute_source_hash() {
+    local hash_cmd=""
+    if command -v shasum &> /dev/null; then
+        hash_cmd="shasum -a 256"
+    elif command -v sha256sum &> /dev/null; then
+        hash_cmd="sha256sum"
     else
-        node -e 'const fs=require("fs"),c=require("crypto"),h=c.createHash("sha256");for(const f of ["package.json","package-lock.json"])if(fs.existsSync(f))h.update(fs.readFileSync(f));console.log(h.digest("hex"))'
+        echo ""
+        return
     fi
+
+    {
+        cat go.mod go.sum 2>/dev/null || true
+        find cmd internal web/src web/index.html web/embed.go web/assets -type f 2>/dev/null \
+            | LC_ALL=C sort \
+            | while IFS= read -r f; do
+                printf '%s\n' "$f"
+                cat "$f"
+            done
+    } | eval "$hash_cmd" | awk '{print $1}'
 }
 
-DEPS_HASH="$(compute_deps_hash)"
-INSTALLED_HASH=""
-if [ -f "$NPM_STAMP_FILE" ]; then
-    INSTALLED_HASH="$(cat "$NPM_STAMP_FILE" 2>/dev/null || true)"
+SRC_HASH="$(compute_source_hash)"
+BUILT_HASH=""
+if [ -f "$STAMP_FILE" ]; then
+    BUILT_HASH="$(cat "$STAMP_FILE" 2>/dev/null || true)"
 fi
 
-if [ "$FORCE_INSTALL" = "1" ] || [ ! -d "node_modules" ] || [ -z "$DEPS_HASH" ] || [ "$DEPS_HASH" != "$INSTALLED_HASH" ]; then
-    echo "Installing Node Modules..."
-    if npm install --no-save --no-audit --no-fund --loglevel=error --no-progress --omit=dev --ignore-scripts; then
-        mkdir -p node_modules
-        printf '%s' "$DEPS_HASH" > "$NPM_STAMP_FILE"
+if [ "$FORCE_BUILD" = "1" ] || [ ! -x "$BINARY" ] || [ -z "$SRC_HASH" ] || [ "$SRC_HASH" != "$BUILT_HASH" ]; then
+    if [ -f "scripts/build-web.mjs" ] && command -v node &> /dev/null && [ -d "node_modules/esbuild" ]; then
+        echo "Building VoidWaifu embedded web UI..."
+        node scripts/build-web.mjs
     fi
-else
-    echo "Node Modules are up to date (skipped npm install)."
+
+    if ! command -v go &> /dev/null; then
+        if [ -x "$BINARY" ]; then
+            echo "Go toolchain not found in PATH; running existing $BINARY binary."
+        else
+            echo "Error: Go toolchain not found in PATH and $BINARY does not exist." >&2
+            exit 1
+        fi
+    else
+        echo "Building VoidWaifu native Go binary (CGO_ENABLED=0)..."
+        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/voidwaifu
+        if [ -n "$SRC_HASH" ]; then
+            printf '%s' "$SRC_HASH" > "$STAMP_FILE"
+        fi
+    fi
 fi
 
-echo "Entering SillyTavern..."
-exec node "server.js" ${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}
+exec "$BINARY" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

@@ -292,8 +292,8 @@ import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/Macro
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 
-// API OBJECT FOR EXTERNAL WIRING
-globalThis.SillyTavern = {
+// API OBJECT FOR EXTERNAL WIRING (preserve globalThis.SillyTavern alias for 100% third-party extension compatibility)
+globalThis.VoidWaifu = globalThis.SillyTavern = {
     libs,
     getContext,
 };
@@ -406,7 +406,7 @@ export let converter;
 
 // array for prompt token calculations
 
-export const systemUserName = 'SillyTavern System';
+export const systemUserName = 'VoidWaifu System';
 export const neutralCharacterName = 'Assistant';
 let default_user_name = 'User';
 export let name1 = default_user_name;
@@ -424,7 +424,7 @@ export let isChatSaving = false;
 let firstRun = false;
 export let settingsReady = false;
 let currentVersion = '0.0.0';
-export let displayVersion = 'SillyTavern';
+export let displayVersion = 'VoidWaifu';
 
 let generation_started = new Date();
 /** @type {Character[]} */
@@ -439,7 +439,7 @@ export const default_avatar = 'img/ai4.png';
 export const system_avatar = 'img/five.png';
 export const comment_avatar = 'img/quill.png';
 export const default_user_avatar = 'img/user-default.png';
-export let CLIENT_VERSION = 'SillyTavern:UNKNOWN:Cohee#1207'; // For Horde header
+export let CLIENT_VERSION = 'VoidWaifu:UNKNOWN:AotianNeo'; // For Horde header
 let optionsPopper = Popper.createPopper(document.getElementById('options_button'), document.getElementById('options'), {
     placement: 'top-start',
 });
@@ -608,7 +608,7 @@ async function getClientVersion() {
         const response = await fetch('/version');
         const data = await response.json();
         CLIENT_VERSION = data.agent;
-        displayVersion = `SillyTavern ${data.pkgVersion}`;
+        displayVersion = `VoidWaifu ${data.pkgVersion}`;
         currentVersion = data.pkgVersion;
 
         if (data.gitRevision && data.gitBranch) {
@@ -830,9 +830,9 @@ async function firstLoadInit() {
 
     const splashLogo = document.createElement('img');
     splashLogo.src = '/img/logo.png';
-    splashLogo.alt = 'SillyTavern';
+    splashLogo.alt = 'VoidWaifu';
     splashLogo.className = 'splash-logo';
-    splashLogo.ariaLabel = t`SillyTavern Logo`;
+    splashLogo.ariaLabel = t`VoidWaifu Logo`;
 
     const splashMessage = document.createElement('h2');
     splashMessage.className = 'splash-message';
@@ -13127,7 +13127,7 @@ jQuery(async function () {
             }
 
             if (selected_group && format === 'json') {
-                toastr.warning(t`Only SillyTavern's own format is supported for group chat imports. Sorry!`);
+                toastr.warning(t`Only VoidWaifu's own format is supported for group chat imports. Sorry!`);
                 continue;
             }
 
